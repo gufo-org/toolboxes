@@ -50,13 +50,19 @@ cp source/LICENSE package/usr/share/doc/gufo/copyright
 # the executable. Ship a private copy of the libraries the builder made:
 # libxrt_coreutil finds libxrt_core and the amdxdna plugin beside itself, so
 # this never conflicts with an XRT installed in /opt/xilinx/xrt. Releases
-# before the NPU runtime link no XRT.
+# before the NPU runtime link no XRT. Detect XRT from what the built files
+# link, not from source paths, which move between releases.
 shlib_inputs=(-epackage/usr/bin/gufo)
 for module in package/usr/lib/gufo/*.so; do
   if [[ -e $module ]]; then shlib_inputs+=("-e$module"); fi
 done
+links_xrt=false
+for input in "${shlib_inputs[@]}"; do
+  needed=$(readelf -d "${input#-e}")
+  if grep -q 'NEEDED.*\[libxrt_coreutil\.so' <<< "$needed"; then links_xrt=true; fi
+done
 xrt_lib=/usr/lib/gufo/xrt/lib
-if [[ -d source/src/core/npu ]]; then
+if $links_xrt; then
   mkdir -p "package$xrt_lib" package/usr/share/licenses/gufo/third-party
   for lib in libxrt_coreutil libxrt_core libxrt_driver_xdna; do
     cp -a /opt/xilinx/xrt/lib/"$lib".so.2* "package$xrt_lib/"
