@@ -1,0 +1,112 @@
+# Quadlet reference unit for the gufo-runtime image. Install it under
+# $XDG_CONFIG_HOME/containers/systemd (for example
+# ~/.config/containers/systemd/gufo.container), not under $XDG_RUNTIME_DIR:
+# the runtime directory is tmpfs, so the unit and its enable symlink disappear
+# on reboot. Apply with `systemctl --user daemon-reload`; the [Install] section
+# below is applied by the generator itself, so no `systemctl enable` is needed.
+# Add `loginctl enable-linger $USER` to start it without an open login session.
+[Unit]
+Description=Gufo Inference Server (AMD Strix Halo gfx1151)
+Documentation=https://github.com/gufo-org/toolboxes
+After=network.target local-fs.target
+# Health-driven recovery and a human editing this unit both restart the
+# service, and every attempt costs a full model load, so the systemd default
+# (5 starts in 10 s) can never fire and a persistently failing build would loop
+# forever. The window then has to cover the attempts the limit counts:
+# StartLimitBurst cycles of TimeoutStartSec + TimeoutStopSec + RestartSec
+# (3 * (1800 + 180 + 10) = 5970 s) must fit inside StartLimitIntervalSec, or
+# the counter slides forward and the limit never trips. After fixing the cause:
+#   systemctl --user reset-failed gufo.service
+StartLimitIntervalSec=7200
+StartLimitBurst=3
+
+[Container]
+Image=ghcr.io/gufo-org/toolboxes/gufo-runtime:latest
+AddDevice=/dev/kfd
+AddDevice=/dev/dri
+GroupAdd=keep-groups
+Network=pasta:--ipv4-only
+# Loopback only. The engine has no authentication, so anything published on the
+# LAN is open to it; put a reverse proxy in front when other machines need this
+# and let the proxy own TLS, auth and the stable address.
+PublishPort=127.0.0.1:8080:8080
+Ulimit=memlock=-1
+UserNS=keep-id:uid=1000,gid=1000
+
+# Model artifacts are user data: XDG_DATA_HOME, read-only.
+Volume=%h/.local/share/gufo/models:/models:ro,z
+# Continuation snapshots and the GGUF digest cache cost a re-prefill or a full
+# re-hash of every shard to rebuild, so the host side is XDG_STATE_HOME rather
+# than the cache root that a cleanup pass treats as disposable. Inside the
+# container it is still the cache root: the engine derives its paths from
+# $XDG_CACHE_HOME plus its own `gufo/` component, so /var/cache/gufo here is
+# $XDG_CACHE_HOME/gufo there.
+Volume=%h/.local/state/gufo:/var/cache/gufo:rw,z
+Environment=XDG_CACHE_HOME=/var/cache
+
+# --host 0.0.0.0 is the address inside the container's own network namespace;
+# PublishPort above is what decides where that is reachable on the host.
+# Without --speculative the model decodes one token per step (AR); MTP needs
+# both flags. The vision sidecar (--mmproj) is discovered beside the model, the
+# MTP one is not.
+Exec=gufo serve llm --model /models/qwen3.8-flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf --host 0.0.0.0 --port 8080 --speculative mtp --mtp-model /models/qwen3.8-flash-next/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf --cache-disk /var/cache/gufo/continuation
+
+# A probe with no bound inherits Podman's 30 s healthcheck timeout, so a wedged
+# server is judged by curl hanging instead of by the request it cannot answer.
+# /ready answers in well under a millisecond on a loaded host, so 10 s is a
+# stall; HealthTimeout sits 5 s behind curl so a failure is always curl's exit
+# code and never a timeout killing the probe.
+HealthCmd=curl -fsS -m 10 http://127.0.0.1:8080/ready
+HealthTimeout=15s
+# While the start period runs, a failing probe does not count against
+# HealthRetries at all — not even after the server has reported READY — so this
+# is both the slowest load the unit will accept and an unmonitored window after
+# every start. Measured here: 61 s from a warm page cache, about 100 s cold, so
+# 300 s is roughly three times the cold load and a load longer than this is
+# stopped mid-load and retried (which is what a bad image looks like). On
+# expiry, an unhealthy transition follows within HealthRetries * HealthInterval
+# (90 s), and that is what HealthOnFailure reacts to. TimeoutStartSec below
+# bounds a load that hangs instead.
+HealthStartPeriod=300s
+HealthInterval=30s
+HealthRetries=3
+# READY is one-shot: a later healthy -> unhealthy transition sends systemd
+# nothing, so without this a wedged server keeps its listener open, answers
+# nothing, and stays "active (running)" indefinitely. `stop`, not `kill`: stop
+# goes through the StopSignal=SIGTERM path (cancel in-flight requests, drain
+# accepted disk writes) documented in docs/quadlet.md, and a process wedged
+# badly enough to ignore SIGTERM is SIGKILLed after StopTimeout either way.
+HealthOnFailure=stop
+# Report READY when the probe passes rather than when conmon forks, so systemd
+# and anything ordering after this unit wait for a loaded model. This is also
+# the only signal podman auto-update has for a bad build, which is why
+# TimeoutStartSec below must not be infinity.
+Notify=healthy
+# The policy compares the remote digest of the tag in Image=, so it only works
+# while that tag floats. Pointing Image= at a digest or a sha-* tag leaves this
+# line in place and silently stops updating.
+AutoUpdate=registry
+StopSignal=SIGTERM
+StopTimeout=90
+
+[Service]
+# systemd's stop job must outlast podman's --stop-timeout, or the drain is cut
+# short; Fedora additionally escalates an overrun to SIGABRT (10-timeout-abort).
+TimeoutStopSec=180
+# Must stay FINITE for Notify=healthy to be a signal at all: with infinity,
+# "READY never arrived" is indistinguishable from "still loading", so a build
+# that never passes /ready sits in `activating` forever and neither an operator
+# nor podman auto-update ever sees a failed start to act on. The budget covers
+# the image pull `podman run` performs before loading, the load itself (about
+# 60 s with the shards recently read and about 100 s cold for Flash-Next here,
+# longer with more sessions or slower storage), and the probe window above.
+# Pre-pull the image if the first start may land on a slow link.
+TimeoutStartSec=1800
+# SIGTERM/SIGINT shutdown exits 0, so this only catches crashes, the
+# device_lost exit status 75 and the fatal_signal path (which re-raises with the
+# default action after logging).
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
