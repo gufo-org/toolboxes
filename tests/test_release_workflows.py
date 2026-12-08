@@ -144,6 +144,57 @@ esac
                 self.assertEqual(result.returncode == 0, label == 'gufo-rev' and run_status == '0')
 
 
+class WindowsRequestTests(unittest.TestCase):
+    TITLE = 'Windows release v1.2.3 (toolboxes 77-2)'
+
+    def run_request(self, runs, args=('v1.2.3', '77-2')):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / 'runs.json').write_text(json.dumps({'workflow_runs': runs}))
+            # The run appears from the second listing after the dispatch on.
+            (folder / 'gh').write_text('''#!/bin/sh
+case "$2" in
+  */dispatches) printf '%s\\n' "$*" > "$CAPTURE"; exit 0 ;;
+esac
+count=$(cat "$COUNT" 2>/dev/null || echo 0)
+echo $((count + 1)) > "$COUNT"
+if [ -e "$CAPTURE" ] && [ "$count" -ge 1 ]; then jq -r "$4" "$RUNS"; else echo '{"workflow_runs": []}' | jq -r "$4"; fi
+''')
+            (folder / 'gh').chmod(0o755)
+            capture = folder / 'dispatch'
+            env = dict(os.environ, PATH=f'{folder}:{os.environ["PATH"]}', CAPTURE=str(capture),
+                       COUNT=str(folder / 'count'), RUNS=str(folder / 'runs.json'),
+                       WINDOWS_RUN_WAIT_SECONDS='3', WINDOWS_RUN_POLL_SECONDS='0')
+            result = subprocess.run([str(ROOT / 'tools/request-windows-release'), *args], env=env,
+                                    capture_output=True, text=True)
+            return result, capture.read_text() if capture.exists() else ''
+
+    def test_finds_the_run_named_for_this_request(self):
+        result, dispatch = self.run_request([
+            {'id': 11, 'display_title': 'Windows release v1.2.3 (toolboxes 77-1)'},
+            {'id': 12, 'display_title': 'Windows release v1.2.3'},
+            {'id': 13, 'display_title': self.TITLE},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '13\n')
+        self.assertIn('event_type=windows-release', dispatch)
+        self.assertIn('client_payload[tag]=v1.2.3', dispatch)
+        self.assertIn('client_payload[request]=77-2', dispatch)
+
+    def test_missing_run_times_out(self):
+        result, dispatch = self.run_request([{'id': 11, 'display_title': 'Windows release v1.2.3 (toolboxes 77-1)'}])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('event_type=windows-release', dispatch)
+
+    def test_rejects_bad_arguments_before_dispatching(self):
+        for args in (('1.2.3', '77-2'), ('v1.2.3', '77 2'), ('v1.2.3', '"x')):
+            with self.subTest(args=args):
+                result, dispatch = self.run_request([], args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(dispatch, '')
+
+
 class AptPublishTests(unittest.TestCase):
     SHA = 'a' * 64
 

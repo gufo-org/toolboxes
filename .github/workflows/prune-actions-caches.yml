@@ -7,7 +7,6 @@ on:
   workflow_run:
     workflows:
       - Publish Stable Gufo Releases
-      - Warm Windows Release Caches
     types: [completed]
   schedule:
     - cron: "17 5 * * *"
