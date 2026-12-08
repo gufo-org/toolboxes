@@ -34,24 +34,26 @@ versions older than 30 days. Versions sharing an `edge` or stable tag are
 preserved; their legacy SHA tags disappear when that version becomes eligible
 for cleanup. Cleanup never deletes a version carrying a non-SHA tag.
 
-The stable release workflow also calls Gufo's reusable Windows build for the
-exact release tag. It attaches `gufo-vX.Y.Z-windows-x86_64.zip` and a SHA-256
+The stable release workflow also has Gufo build the Windows ZIP of the exact
+release tag: it sends a `windows-release` dispatch to Gufo's
+`windows-release.yml`, waits for that run and downloads the ZIP from it. It
+attaches `gufo-vX.Y.Z-windows-x86_64.zip` and a SHA-256
 checksum to the [Gufo release](https://github.com/gufo-org/gufo/releases).
 The ZIP includes `gufo.exe` and its runtime DLLs; extract the entire archive
 before running it. Use `gufo.exe serve` for the HTTP server.
 
-The Windows caller requires Gufo's reusable workflow to be merged first.
-Configure `RELEASE_APP_CLIENT_ID` (variable) and `RELEASE_APP_PRIVATE_KEY`
-(secret) for this repository, using the release app installed on Gufo with
-Contents write permission. The upload job mints its token after the build;
-existing release assets are never overwritten. Use the manual stable release
-workflow with a Gufo tag to recover a failed run.
+The build runs in Gufo because Actions caches belong to the repository that
+runs the workflow: there it restores Gufo main's compiler, vcpkg, IRON, NPU
+design and Loom caches, where a build here started almost cold and took over an
+hour. Configure `RELEASE_APP_CLIENT_ID` (variable) and
+`RELEASE_APP_PRIVATE_KEY` (secret) for this repository, using the release app
+installed on Gufo with Contents write and Actions read permissions. The job
+mints its upload token after the build; existing release assets are never
+overwritten. Use the manual stable release workflow with a Gufo tag to recover
+a failed run.
 
-Actions caches belong to this repository, so the Windows build cannot reuse
-Gufo main's. `Warm Windows Release Caches` rebuilds the latest release twice a
-week to keep the compiler, vcpkg, IRON and Loom caches here current, and
 `Prune Actions Caches` keeps only the newest entry per cache prefix so the
-repository stays under the 10 GB limit.
+repository stays under the 10 GB Actions cache limit.
 
 Stable releases also add the Debian package to the signed APT repository at
 `https://apt.gufo.blog` ([`gufo-org/apt`](https://github.com/gufo-org/apt)),
