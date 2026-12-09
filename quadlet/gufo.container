@@ -6,7 +6,7 @@
 # below is applied by the generator itself, so no `systemctl enable` is needed.
 # Add `loginctl enable-linger $USER` to start it without an open login session.
 [Unit]
-Description=Gufo Inference Server (AMD Strix Halo gfx1151)
+Description=Gufo Inference Server (AMD Strix Halo gfx1151, Strix Point gfx1150)
 Documentation=https://github.com/gufo-org/toolboxes
 After=network.target local-fs.target
 # Health-driven recovery and a human editing this unit both restart the

@@ -1,5 +1,5 @@
 {
-  description = "Gufo OCI images for Docker and Podman on AMD Strix Halo";
+  description = "Gufo OCI images for Docker and Podman on AMD RDNA 3.5 APUs (Strix Halo, Strix Point)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -78,8 +78,12 @@
           p.ncurses
         ];
 
+      # The GPU targets the engine carries code for. Engines before
+      # gfx1150 support build gfx1151 alone and do not report it.
+      gpuTargets = system: engines.${system}.default.gpuTargets or [ "gfx1151" ];
+
       # Minimal conventional filesystem around the immutable Nix closures.
-      ociFilesystemCommands = ''
+      ociFilesystemCommands = system: ''
         mkdir -p bin usr/bin usr/lib tmp etc var/tmp var/log home/gufo nix/store
         # Gufo's default extension store. Docker seeds a new named volume
         # mounted here with this directory's owner; without it the volume is
@@ -113,7 +117,7 @@
         NAME="Gufo OCI Image"
         ID=gufo
         VERSION_ID="1.0"
-        PRETTY_NAME="Gufo Docker/Podman Image (gfx1151 + XDNA2)"
+        PRETTY_NAME="Gufo Docker/Podman Image (${nixpkgs.lib.concatStringsSep ", " (gpuTargets system)} + XDNA2)"
         HOME_URL="https://github.com/gufo-org/toolboxes"
         SUPPORT_URL="https://github.com/gufo-org/toolboxes/issues"
         BUG_REPORT_URL="https://github.com/gufo-org/toolboxes/issues"
@@ -162,8 +166,8 @@
               p
               containerUser
               imageCreated
-              ociFilesystemCommands
               ;
+            ociFilesystemCommands = ociFilesystemCommands system;
             commonRuntimePkgs = commonRuntimePkgs system;
           };
           modules = variant: image: engine: [
