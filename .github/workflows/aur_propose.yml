@@ -1,0 +1,67 @@
+name: Propose AUR Update
+
+# After a release, proposes the pkgver, sha256sums and .SRCINFO bump to the AUR
+# maintainer's recipe repository on Codeberg; the maintainer merges it and
+# pushes to the AUR. Without the CODEBERG_TOKEN secret this is a dry run that
+# only shows the diff.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      dry-run:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      CODEBERG_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Gufo release tag, for example v0.41.0
+        required: true
+        type: string
+      dry-run:
+        description: Show the proposed diff without opening a pull request
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur-propose-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    name: Propose the Codeberg recipe update
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Propose the update
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          CODEBERG_USER: ${{ vars.CODEBERG_USER }}
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+          OUT_DIR: ${{ runner.temp }}/aur-propose
+        run: |
+          args=()
+          if [[ "$DRY_RUN" == true ]]; then
+            args+=(--dry-run)
+          elif [[ -z "$CODEBERG_USER" || -z "$CODEBERG_TOKEN" ]]; then
+            echo "::warning::CODEBERG_USER or CODEBERG_TOKEN is not configured; showing the proposal without opening it."
+            args+=(--dry-run)
+          fi
+          aur/propose-codeberg "${args[@]}" "$TAG"
+          if compgen -G "$OUT_DIR/*.diff" >/dev/null; then
+            { echo '```diff'; cat "$OUT_DIR"/*.diff; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi

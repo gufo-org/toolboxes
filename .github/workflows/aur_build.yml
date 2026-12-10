@@ -1,0 +1,126 @@
+name: Build AUR Package
+
+# Builds aur/gufo, the AUR maintainer's recipe, against a Gufo revision in a
+# clean Arch Linux container. Gufo's release pull requests call this before the
+# release is tagged; run it by hand to check a tag or a recipe change. Pull
+# requests here that change the recipe or this build run it against Gufo main,
+# because Gufo's next release builds whatever reaches main.
+on:
+  pull_request:
+    paths:
+      - 'aur/Dockerfile'
+      - 'aur/build-aur'
+      - 'aur/update-pkgbuild'
+      - 'aur/gufo/**'
+      - '.github/workflows/aur_build.yml'
+  workflow_call:
+    inputs:
+      gufo-ref:
+        description: Gufo commit or tag to package
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      gufo-ref:
+        description: Gufo commit or tag to package, for example v0.41.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build AUR recipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # ROCm alone installs over 5 GB in the container, beside the build tree.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h
+
+      # Called from Gufo, the recipe comes from Toolboxes main; run here, from
+      # the dispatched ref.
+      - name: Check out the AUR recipe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/toolboxes
+          ref: ${{ github.repository == 'gufo-org/toolboxes' && github.sha || 'main' }}
+          path: toolboxes
+          persist-credentials: false
+
+      - name: Check out Gufo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/gufo
+          ref: ${{ inputs.gufo-ref || 'main' }}
+          path: gufo
+          persist-credentials: false
+
+      # The same tree GitHub serves as the release tarball once tagged.
+      - name: Archive the Gufo source
+        id: source
+        run: |
+          version=$(tr -d '[:space:]' < gufo/version.txt)
+          git -C gufo archive --format=tar --prefix="gufo-${version}/" HEAD \
+            | gzip -n > "gufo-${version}.tar.gz"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # Caches belong to the calling repository and ref: a Gufo release pull
+      # request restores its own earlier attempts and main's entries. Each run
+      # saves its own entry; Gufo's cache pruning keeps only the newest.
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/aur-ccache
+          key: gufo-aur-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gufo-aur-ccache-v1-
+
+      - name: Build the Arch Linux builder image
+        run: docker build -t gufo-aur-builder -f toolboxes/aur/Dockerfile toolboxes/aur
+
+      - name: Build, check, install and run the package
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/aur-ccache" aur-out
+          docker run --rm --memory 14g --memory-swap 14g -e JOBS=4 -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=2G \
+            -v "$PWD/toolboxes:/work:ro" -v "$PWD:/in:ro" -v "$PWD/aur-out:/out" \
+            -v "$RUNNER_TEMP/aur-ccache:/ccache" -w /work gufo-aur-builder \
+            aur/build-aur "$VERSION" /out "/in/gufo-${VERSION}.tar.gz"
+
+      # Also after a failed build: its objects still help the next attempt.
+      # The container writes the cache as its own user. An empty directory
+      # would become the newest entry: skip it.
+      - name: Prepare compiler cache for saving
+        id: ccache-save
+        if: always() && steps.ccache.outcome == 'success'
+        run: |
+          dir="$RUNNER_TEMP/aur-ccache"
+          if [[ -d $dir && -n $(ls -A "$dir") ]]; then
+            sudo chown -R "$(id -u):$(id -g)" "$dir"
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save compiler cache
+        if: always() && steps.ccache-save.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/aur-ccache
+          key: gufo-aur-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep the recipe and namcap report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aur-${{ steps.source.outputs.version }}
+          path: |
+            aur-out/PKGBUILD
+            aur-out/.SRCINFO
+            aur-out/namcap.log
+          include-hidden-files: true
+          if-no-files-found: ignore

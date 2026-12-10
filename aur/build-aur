@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Build the Gufo AUR recipe in aur/gufo for one version, check it with namcap,
+# install it, run it and remove it. Runs as root in the aur/Dockerfile image.
+#
+# Usage: build-aur VERSION OUT_DIR [SOURCE_TARBALL]
+#
+# Without SOURCE_TARBALL, makepkg downloads the release tarball named in the
+# recipe, exactly as an AUR user would. With it (a `git archive` of a release
+# candidate, prefix gufo-VERSION/), the recipe builds that source instead.
+# Set CCACHE_DIR to a mounted directory to reuse compiler output, and JOBS for
+# the compiler parallelism (default 2).
+#
+# makepkg runs with only base-devel, ccache and the recipe's dependencies
+# installed, as in a clean chroot: the tools this script needs (Python for
+# update-pkgbuild, namcap) are installed around the build and removed before it.
+set -euo pipefail
+
+if (( $# < 2 || $# > 3 )); then
+  echo "Usage: $0 VERSION OUT_DIR [SOURCE_TARBALL]" >&2
+  exit 2
+fi
+version=$1
+out=$2
+tarball=${3:-}
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+work=/home/builder/gufo
+as_builder() { runuser -u builder -- "$@"; }
+
+pacman -Sy --noconfirm >/dev/null
+pacman -Qq | sort > /tmp/clean-packages
+pacman -S --noconfirm --needed namcap >/dev/null
+
+rm -rf "$work"
+install -d -o builder -g builder "$work"
+cp -a "$here/gufo/." "$work/"
+chown -R builder:builder "$work"
+cd "$work"
+
+# The committed copy must be self-consistent before anything is changed.
+if ! diff -u .SRCINFO <(as_builder makepkg --printsrcinfo); then
+  echo "aur/gufo/.SRCINFO does not match its PKGBUILD; regenerate it with makepkg --printsrcinfo" >&2
+  exit 1
+fi
+
+committed=$(sed -n 's/^pkgver=//p' PKGBUILD)
+source_file="gufo-${version}.tar.gz"
+if [[ -n "$tarball" ]]; then
+  install -o builder -g builder -m 0644 "$tarball" "$source_file"
+elif [[ "$committed" != "$version" ]]; then
+  as_builder curl -fsSL --retry 3 -o "$source_file" \
+    "https://github.com/gufo-org/gufo/archive/refs/tags/v${version}.tar.gz"
+fi
+if [[ -f "$source_file" ]]; then
+  as_builder python3 "$here/update-pkgbuild" . "$version" "$(sha256sum "$source_file" | cut -d' ' -f1)"
+fi
+as_builder sh -c 'makepkg --printsrcinfo > .SRCINFO'
+
+echo "::group::namcap PKGBUILD"
+namcap PKGBUILD | tee namcap.log
+echo "::endgroup::"
+
+# Back to the clean package set.
+mapfile -t added < <(pacman -Qq | sort | comm -13 /tmp/clean-packages -)
+pacman -Rns --noconfirm "${added[@]}" >/dev/null
+
+ccache_env=()
+if [[ -n "${CCACHE_DIR:-}" ]]; then
+  install -d -o builder -g builder "$CCACHE_DIR"
+  # The source directory name carries the version: hash paths relative to it.
+  ccache_env=(
+    CCACHE_DIR="$CCACHE_DIR" CCACHE_BASEDIR="$work/src" CCACHE_NOHASHDIR=true
+    CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-2G}"
+    CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+    CMAKE_HIP_COMPILER_LAUNCHER=ccache
+  )
+  as_builder env "${ccache_env[@]}" ccache --zero-stats >/dev/null
+fi
+
+start=$SECONDS
+as_builder env "${ccache_env[@]}" MAKEFLAGS="-j${JOBS:-2}" CMAKE_BUILD_PARALLEL_LEVEL="${JOBS:-2}" \
+  makepkg --syncdeps --noconfirm --cleanbuild --nocolor
+echo "makepkg took $(( SECONDS - start )) s"
+if [[ -n "${CCACHE_DIR:-}" ]]; then
+  as_builder env "${ccache_env[@]}" ccache --show-stats
+fi
+
+package=$(as_builder makepkg --packagelist | head -n 1)
+pacman -S --noconfirm --needed namcap >/dev/null
+echo "::group::namcap package"
+namcap "$package" | tee -a namcap.log
+echo "::endgroup::"
+if grep -E '^[^ ]+ E: ' namcap.log; then
+  echo "namcap reported errors" >&2
+  exit 1
+fi
+
+pacman -U --noconfirm "$package"
+gufo --version | tee /dev/stderr | grep -F "gufo version ${version} ("
+pacman -Rns --noconfirm gufo
+if command -v gufo >/dev/null; then
+  echo "gufo is still installed after removal" >&2
+  exit 1
+fi
+
+install -d "$out"
+cp "$package" PKGBUILD .SRCINFO namcap.log "$out/"
+echo "Built and verified $(basename "$package")"

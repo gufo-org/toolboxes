@@ -61,6 +61,10 @@ Stable releases also add the Debian package to the signed APT repository at
 so Debian 13 hosts receive updates with `apt upgrade`. See
 [`deb/README.md`](deb/README.md).
 
+The community [AUR package](https://aur.archlinux.org/packages/gufo) is built
+from a copy of its recipe on every Gufo release pull request, and each release
+proposes the version bump to its maintainer. See [`aur/README.md`](aur/README.md).
+
 Gufo creates each release as a draft. Once the images are pushed and the
 Windows and Debian assets are attached, the workflow publishes it, so a release
 is never public without its assets. A `windows-only` or `deb-only` run doesn't
