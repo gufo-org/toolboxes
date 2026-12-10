@@ -2,8 +2,17 @@ name: Build AUR Package
 
 # Builds aur/gufo, the AUR maintainer's recipe, against a Gufo revision in a
 # clean Arch Linux container. Gufo's release pull requests call this before the
-# release is tagged; run it by hand to check a tag or a recipe change.
+# release is tagged; run it by hand to check a tag or a recipe change. Pull
+# requests here that change the recipe or this build run it against Gufo main,
+# because Gufo's next release builds whatever reaches main.
 on:
+  pull_request:
+    paths:
+      - 'aur/Dockerfile'
+      - 'aur/build-aur'
+      - 'aur/update-pkgbuild'
+      - 'aur/gufo/**'
+      - '.github/workflows/aur_build.yml'
   workflow_call:
     inputs:
       gufo-ref:
@@ -46,7 +55,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: gufo-org/gufo
-          ref: ${{ inputs.gufo-ref }}
+          ref: ${{ inputs.gufo-ref || 'main' }}
           path: gufo
           persist-credentials: false
 

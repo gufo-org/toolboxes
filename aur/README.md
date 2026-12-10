@@ -58,7 +58,9 @@ the pull request's source as GitHub will serve the release tarball, then
   package removes cleanly.
 
 The recipe comes from Toolboxes `main`, so merge a recipe fix here and rerun
-the failed Gufo check. Run `Build AUR Package` by hand with a Gufo tag or
+the failed Gufo check. A Toolboxes pull request that changes the recipe or the
+build runs the same build against Gufo `main` first, so it can't break the
+next release unnoticed. Run `Build AUR Package` by hand with a Gufo tag or
 commit to check one outside a release. The job takes the ROCm packages from the
 Arch mirrors on each run (about 3 GB) and keeps its ccache directory in the
 calling repository's Actions cache: a rerun on the same release pull request
