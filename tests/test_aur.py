@@ -125,6 +125,7 @@ class ProposeCodebergTests(unittest.TestCase):
         result = self.propose('--dry-run', OUT_DIR=str(self.tmp / 'out'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('+# toolboxes fix', (self.tmp / 'out/gufo-0.41.0.diff').read_text())
+        self.assertNotIn('::warning::', result.stdout)
 
     def test_stops_when_both_sides_changed_the_recipe(self):
         with open(self.aur / 'gufo/PKGBUILD', 'a') as recipe:

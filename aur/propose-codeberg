@@ -132,8 +132,16 @@ title="gufo: update to ${version}"
 description="Gufo ${version}: https://github.com/gufo-org/gufo/releases/tag/${tag}
 
 Bumps pkgver, pkgrel, sha256sums and .SRCINFO for the release tarball
-(sha256 ${sha256}). The recipe was built, checked with namcap, installed and
+(sha256 ${sha256})."
+if [[ "$theirs" == "$ours" || "$carried" == true ]]; then
+  description+=" The recipe was built, checked with namcap, installed and
 run in a clean Arch Linux container on the release pull request."
+else
+  # Only Codeberg changed: the release pull request built the older copy.
+  echo "::warning::Codeberg's recipe changed since ${base_commit} and the release pull request built aur/gufo without that change; sync aur/gufo and aur/codeberg-base."
+  description+=" The release pull request built the recipe before
+the latest changes on Codeberg, so this exact recipe is untested."
+fi
 if [[ "$carried" == true ]]; then
   description+="
 
