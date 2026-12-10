@@ -23,11 +23,18 @@ depends=(
   openssl
   rocblas
 )
+optdepends=(
+  'xrt: AMD XDNA NPU offload'
+  'xrt-plugin-amdxdna: AMD XDNA NPU offload'
+)
 makedepends=(
   cargo
   cmake
+  git
   hipcub
+  ninja
   pkgconf
+  python
   rocm-llvm
   rocprim
   rocwmma
