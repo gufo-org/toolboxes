@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Set a PKGBUILD's release fields: pkgver, pkgrel and the one sha256sum.
+
+Usage: update-pkgbuild DIR VERSION SHA256
+
+Only those three assignments change; everything else in the recipe stays
+byte-identical. A new pkgver resets pkgrel to 1; the same pkgver keeps it.
+The recipe must have one plain `pkgver=`, `pkgrel=` and single-line
+`sha256sums=('...')`, or this exits non-zero instead of guessing.
+"""
+from pathlib import Path
+import re
+import sys
+
+VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
+SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+def assignment(text, name, pattern):
+    matches = list(re.finditer(rf'^{name}={pattern}$', text, re.MULTILINE))
+    if len(matches) != 1:
+        raise ValueError(f'expected one {name}= line, found {len(matches)}')
+    return matches[0]
+
+
+def set_release(text, version, sha256):
+    if not VERSION.fullmatch(version):
+        raise ValueError(f'not a release version: {version}')
+    if not SHA256.fullmatch(sha256):
+        raise ValueError(f'not a SHA-256 digest: {sha256}')
+    current = assignment(text, 'pkgver', r'(\S+)').group(1)
+    pkgrel = assignment(text, 'pkgrel', r'(\S+)').group(1)
+    if current != version:
+        pkgrel = '1'
+    assignment(text, 'sha256sums', r"\('[0-9a-f]{64}'\)")
+    for name, value in (('pkgver', version), ('pkgrel', pkgrel),
+                        ('sha256sums', f"('{sha256}')")):
+        text = re.sub(rf'^{name}=.*$', f'{name}={value}', text, count=1,
+                      flags=re.MULTILINE)
+    return text
+
+
+def main(argv):
+    if len(argv) != 4:
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    path = Path(argv[1]) / 'PKGBUILD'
+    try:
+        path.write_text(set_release(path.read_text(), argv[2], argv[3]))
+    except ValueError as error:
+        print(f'{path}: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

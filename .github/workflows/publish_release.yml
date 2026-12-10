@@ -496,3 +496,17 @@ jobs:
         run: |
           docker build --target runtime -t gufo-deb-runtime -f deb/Dockerfile deb
           docker run --rm -v "$PWD:/work:ro" gufo-deb-runtime deb/verify-apt "$RELEASE_VERSION"
+
+  propose-aur:
+    # The AUR recipe downloads the public release tarball, so propose its
+    # update once the release is published. Manual partial runs skip it; run
+    # Propose AUR Update by hand instead.
+    if: ${{ !cancelled() && needs.publish-release.result == 'success' }}
+    needs: [prepare, publish-release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aur_propose.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets:
+      CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}

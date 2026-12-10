@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Propose a Gufo release to the AUR maintainer's recipe repository on Codeberg:
+# bump pkgver, pkgrel and sha256sums, regenerate .SRCINFO and open (or update)
+# a pull request with Forgejo's AGit flow, which needs no fork and no write
+# access to the repository, only a Codeberg account.
+#
+# Usage: propose-codeberg [--dry-run] TAG
+#
+# Environment:
+#   CODEBERG_USER, CODEBERG_TOKEN  account and access token (not needed with --dry-run)
+#   CODEBERG_REPO                  owner/name, default radupotop/pkgbuilds
+#   CODEBERG_BRANCH                target branch, default main
+#   SRCINFO_IMAGE                  image with makepkg when the host has none,
+#                                  default archlinux:base-devel
+#   OUT_DIR                        if set, the proposed diff is written there
+#   CODEBERG_URL, SOURCE_TARBALL   tests only: another Git remote instead of
+#                                  Codeberg, a local file instead of the download
+#
+# Recipe changes: aur/codeberg-base names the Codeberg commit aur/gufo was last
+# synced with. Ignoring the release fields, if only Codeberg changed since then,
+# the bump applies to Codeberg's recipe; if only aur/gufo changed, the proposal
+# carries aur/gufo; if both changed, this stops so nobody's edit is reverted.
+set -euo pipefail
+
+dry_run=false
+if [[ "${1:-}" == --dry-run ]]; then
+  dry_run=true
+  shift
+fi
+if (( $# != 1 )); then
+  echo "Usage: $0 [--dry-run] TAG" >&2
+  exit 2
+fi
+tag=$1
+if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "Expected a Gufo release tag like v0.2.0, got: $tag" >&2
+  exit 2
+fi
+version=${tag#v}
+repo=${CODEBERG_REPO:-radupotop/pkgbuilds}
+branch=${CODEBERG_BRANCH:-main}
+remote=${CODEBERG_URL:-https://codeberg.org/${repo}.git}
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ "$dry_run" != true && ( -z "${CODEBERG_USER:-}" || -z "${CODEBERG_TOKEN:-}" ) ]]; then
+  echo "CODEBERG_USER and CODEBERG_TOKEN are required without --dry-run" >&2
+  exit 2
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# The recipe without its release fields; .SRCINFO is derived from PKGBUILD.
+recipe() {
+  local dir=$1 file
+  while IFS= read -r file; do
+    printf '== %s\n' "$file"
+    if [[ "$file" == PKGBUILD ]]; then
+      grep -Ev '^(pkgver|pkgrel|sha256sums)=' "$dir/$file" || true
+    else
+      cat "$dir/$file"
+    fi
+  done < <(find "$dir" -maxdepth 1 -type f ! -name .SRCINFO -printf '%f\n' | LC_ALL=C sort)
+}
+
+printsrcinfo() {
+  local dir=$1
+  if command -v makepkg >/dev/null; then
+    (cd "$dir" && makepkg --printsrcinfo)
+  else
+    # makepkg refuses root and wants writable output directories.
+    docker run --rm --user 65534:65534 -v "$dir:/pkg:ro" -w /pkg \
+      -e HOME=/tmp -e BUILDDIR=/tmp -e PKGDEST=/tmp -e SRCDEST=/tmp -e SRCPKGDEST=/tmp -e LOGDEST=/tmp \
+      "${SRCINFO_IMAGE:-archlinux:base-devel}" makepkg --printsrcinfo
+  fi
+}
+
+url="https://github.com/gufo-org/gufo/archive/refs/tags/${tag}.tar.gz"
+if [[ -n "${SOURCE_TARBALL:-}" ]]; then
+  cp "$SOURCE_TARBALL" "$tmp/source.tar.gz"
+else
+  curl -fsSL --retry 3 -o "$tmp/source.tar.gz" "$url"
+fi
+sha256=$(sha256sum "$tmp/source.tar.gz" | cut -d' ' -f1)
+echo "Release tarball ${url}: sha256 ${sha256}"
+
+git clone --quiet --branch "$branch" "$remote" "$tmp/repo"
+package="$tmp/repo/gufo"
+current=$(sed -n 's/^pkgver=//p' "$package/PKGBUILD")
+if [[ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)" == "$current" ]]; then
+  echo "::notice::Codeberg ${repo} already packages gufo ${current}; nothing to propose for ${version}."
+  exit 0
+fi
+
+base_commit=$(tr -d '[:space:]' < "$here/codeberg-base")
+mkdir "$tmp/base"
+git -C "$tmp/repo" archive "$base_commit" gufo | tar -x -C "$tmp/base"
+base=$(recipe "$tmp/base/gufo")
+ours=$(recipe "$here/gufo")
+theirs=$(recipe "$package")
+if [[ "$ours" == "$base" ]]; then
+  carried=false
+elif [[ "$theirs" == "$base" ]]; then
+  carried=true
+  rm -rf "$package"
+  cp -a "$here/gufo" "$package"
+else
+  echo "Both aur/gufo and Codeberg changed the recipe since ${base_commit}:" >&2
+  diff -u <(echo "$ours") <(echo "$theirs") >&2 || true
+  echo "Merge Codeberg's changes into aur/gufo and update aur/codeberg-base, then rerun." >&2
+  exit 1
+fi
+
+python3 "$here/update-pkgbuild" "$package" "$version" "$sha256"
+printsrcinfo "$package" > "$tmp/SRCINFO"
+mv "$tmp/SRCINFO" "$package/.SRCINFO"
+
+git -C "$tmp/repo" add -A gufo
+if git -C "$tmp/repo" diff --cached --quiet; then
+  echo "::notice::No change to propose for gufo ${version}."
+  exit 0
+fi
+git -C "$tmp/repo" diff --cached --stat
+git -C "$tmp/repo" diff --cached
+if [[ -n "${OUT_DIR:-}" ]]; then
+  mkdir -p "$OUT_DIR"
+  git -C "$tmp/repo" diff --cached > "$OUT_DIR/gufo-${version}.diff"
+fi
+
+title="gufo: update to ${version}"
+description="Gufo ${version}: https://github.com/gufo-org/gufo/releases/tag/${tag}
+
+Bumps pkgver, pkgrel, sha256sums and .SRCINFO for the release tarball
+(sha256 ${sha256}). The recipe was built, checked with namcap, installed and
+run in a clean Arch Linux container on the release pull request."
+if [[ "$carried" == true ]]; then
+  description+="
+
+This also carries recipe changes from gufo-org/toolboxes aur/gufo; see the diff."
+fi
+description+="
+
+Opened by gufo-org/toolboxes (aur/propose-codeberg) after the release."
+
+if [[ "$dry_run" == true ]]; then
+  echo "Dry run: would open or update the pull request \"${title}\" on ${repo} (topic gufo-${version})."
+  exit 0
+fi
+
+email="${CODEBERG_USER}@noreply.codeberg.org"
+GIT_AUTHOR_NAME="$CODEBERG_USER" GIT_AUTHOR_EMAIL="$email" \
+  GIT_COMMITTER_NAME="$CODEBERG_USER" GIT_COMMITTER_EMAIL="$email" \
+  git -C "$tmp/repo" commit --quiet -m "Update packages: gufo" -m "$title"
+# Credentials go through the environment, never the command line or remote URL.
+auth=$(printf '%s:%s' "$CODEBERG_USER" "$CODEBERG_TOKEN" | base64 -w0)
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://codeberg.org/.extraheader \
+  GIT_CONFIG_VALUE_0="Authorization: Basic ${auth}" \
+  git -C "$tmp/repo" push "$remote" \
+    "HEAD:refs/for/${branch}/gufo-${version}" \
+    -o title="$title" \
+    -o description="{base64}$(printf '%s' "$description" | base64 -w0)" \
+    -o force-push=true
+echo "Opened or updated the Codeberg pull request for gufo ${version}."
