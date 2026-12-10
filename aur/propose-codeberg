@@ -97,7 +97,9 @@ git -C "$tmp/repo" archive "$base_commit" gufo | tar -x -C "$tmp/base"
 base=$(recipe "$tmp/base/gufo")
 ours=$(recipe "$here/gufo")
 theirs=$(recipe "$package")
-if [[ "$ours" == "$base" ]]; then
+# Once the maintainer merges a proposal that carried aur/gufo, both sides
+# differ from codeberg-base but agree with each other: nothing to carry.
+if [[ "$ours" == "$base" || "$ours" == "$theirs" ]]; then
   carried=false
 elif [[ "$theirs" == "$base" ]]; then
   carried=true

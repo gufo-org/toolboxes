@@ -136,6 +136,17 @@ class ProposeCodebergTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('Both aur/gufo and Codeberg changed the recipe', result.stderr)
 
+    def test_bumps_when_codeberg_merged_the_carried_changes(self):
+        for recipe in (self.aur / 'gufo/PKGBUILD', self.upstream / 'gufo/PKGBUILD'):
+            with open(recipe, 'a') as file:
+                file.write('# toolboxes fix\n')
+        self.commit('merged the carried fix')
+        result = self.propose('--dry-run', OUT_DIR=str(self.tmp / 'out'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        diff = (self.tmp / 'out/gufo-0.41.0.diff').read_text()
+        self.assertIn('+pkgver=0.41.0', diff)
+        self.assertNotIn('toolboxes fix', diff)
+
     def test_skips_versions_codeberg_already_has(self):
         for tag in ('v0.40.0', 'v0.39.9'):
             with self.subTest(tag=tag):

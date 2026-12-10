@@ -35,7 +35,8 @@ both sides with that commit, ignoring the release fields:
 | --- | --- |
 | Neither, or only Codeberg | Codeberg's recipe with the new release fields |
 | Only `gufo/` | `gufo/` with the new release fields: the pull request carries the change |
-| Both | None: the job fails until `gufo/` and `codeberg-base` are synced |
+| Both, to the same recipe (Codeberg merged a carried change) | Codeberg's recipe with the new release fields |
+| Both, differently | None: the job fails until `gufo/` and `codeberg-base` are synced |
 
 So a recipe fix made here reaches the AUR with the next release, and an edit
 made on Codeberg is never reverted.
