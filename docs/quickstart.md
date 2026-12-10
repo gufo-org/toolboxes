@@ -5,7 +5,7 @@ are intentionally unsupported.
 
 ## Requirements
 
-- AMD Ryzen AI Max with the `gfx1151` GPU
+- AMD Ryzen AI Max (`gfx1151` GPU) or Ryzen AI 300 (`gfx1150` GPU)
 - Linux kernel 6.18.4 or newer
 - Podman or Docker
 - `/dev/kfd` and an AMD `/dev/dri/renderD*` node for GPU images

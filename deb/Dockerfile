@@ -48,7 +48,7 @@ RUN echo "dependency epoch: $DEPS_EPOCH" \
     build-essential dpkg-dev cmake ninja-build ccache pkg-config python3 git binutils \
     libicu-dev libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev libwebp-dev \
     libsndfile1-dev libsoxr-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
-    amdrocm-runtime-dev10.1 amdrocm-blas-dev10.1 amdrocm-blas10.1-gfx1151 \
+    amdrocm-runtime-dev10.1 amdrocm-blas-dev10.1 amdrocm-blas10.1-gfx1150 amdrocm-blas10.1-gfx1151 \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH="/opt/rocm/core-10.1/bin:/opt/rocm/core-10.1/lib/llvm/bin:${PATH}"
 # AMD's Debian SDK omits these header-only libraries. Use the same 10.1

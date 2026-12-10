@@ -1,11 +1,12 @@
-# Gufo OCI Images for AMD Strix Halo
+# Gufo OCI Images for AMD Strix Halo and Strix Point
 
 [![CI](https://github.com/gufo-org/toolboxes/actions/workflows/build_and_publish.yml/badge.svg)](https://github.com/gufo-org/toolboxes/actions/workflows/build_and_publish.yml)
 
 Reproducible Docker and Podman images for local LLM inference, development,
-and serving on AMD Ryzen AI Max (Strix Halo).
+and serving on AMD Ryzen AI Max (Strix Halo) and Ryzen AI 300 (Strix Point).
 Images are built directly from pinned Nix flake derivations for `gfx1151` and
-XDNA2.
+`gfx1150` and XDNA2; one image serves both, and the GPU it finds picks the
+kernels.
 
 Toolbx and Distrobox are not supported. The containers run as the dedicated
 `gufo` user (UID/GID `1000:1000`) and contain no sudo or PAM stack.
@@ -170,7 +171,8 @@ docker run --rm -it \
   gufo diagnose
 ```
 
-`diagnose` should report `gfx1151` and a loaded `amdgpu` driver. Run a prompt
+`diagnose` should report `gfx1151` (Strix Halo) or `gfx1150` (Strix Point) and
+a loaded `amdgpu` driver. Run a prompt
 or serve the OpenAI-compatible API with the same flags:
 
 ```sh

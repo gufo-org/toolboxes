@@ -1,5 +1,5 @@
 [Unit]
-Description=Gufo Inference Server (AMD Strix Halo gfx1151 + XDNA2)
+Description=Gufo Inference Server (AMD Strix Halo gfx1151, Strix Point gfx1150 + XDNA2)
 After=network.target local-fs.target
 Documentation=https://github.com/gufo-org/toolboxes
 

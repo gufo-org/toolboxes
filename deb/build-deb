@@ -35,7 +35,7 @@ fi
 cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_COMPILER=/opt/rocm/core-10.1/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm/core-10.1 \
-  -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
+  -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 '-DCMAKE_HIP_ARCHITECTURES=gfx1150;gfx1151' -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
   -DGUFO_RELEASE_VERSION="$version" -DGUFO_REVISION="$revision" "${launchers[@]}"
 cmake --build build --parallel "$jobs" --target gufo
 if [[ ${#launchers[@]} -gt 0 ]]; then ccache --show-stats; fi
@@ -72,12 +72,12 @@ if $links_xrt; then
   printf '%s\n' "$xrt_lib" > package/etc/ld.so.conf.d/gufo-xrt.conf
   printf '/etc/ld.so.conf.d/gufo-xrt.conf\n' >> package/DEBIAN/conffiles
 fi
-printf 'Source: gufo\nSection: utils\nPriority: optional\nMaintainer: Gufo Maintainers <maintainers@gufo.dev>\n\nPackage: gufo\nArchitecture: amd64\nDescription: Strix Halo inference engine\n' > debian/control
+printf 'Source: gufo\nSection: utils\nPriority: optional\nMaintainer: Gufo Maintainers <maintainers@gufo.dev>\n\nPackage: gufo\nArchitecture: amd64\nDescription: RDNA 3.5 inference engine\n' > debian/control
 # Discover linked libraries through shlibs; libraries in the package tree (the
 # bundled XRT) need no dependency. Also require AMD runtime and GPU kernel data.
 depends=$(dpkg-shlibdeps -O -Spackage "-lpackage$xrt_lib" -l/opt/rocm/core-10.1/lib "${shlib_inputs[@]}")
 depends=${depends#shlibs:Depends=}
-for runtime in amdrocm-runtime10.1 amdrocm-blas10.1-gfx1151; do
+for runtime in amdrocm-runtime10.1 amdrocm-blas10.1-gfx1150 amdrocm-blas10.1-gfx1151; do
   runtime_version=$(dpkg-query -W -f='${Version}' "$runtime")
   depends+="${depends:+, }$runtime (>= $runtime_version)"
 done
@@ -91,8 +91,8 @@ Priority: optional
 Homepage: https://github.com/gufo-org/gufo
 Depends: $depends, ffmpeg
 Installed-Size: $(du -sk package/usr | cut -f1)
-Description: Strix Halo inference engine
- Local inference for AMD Strix Halo (gfx1151).
+Description: RDNA 3.5 inference engine
+ Local inference for AMD Strix Halo (gfx1151) and Strix Point (gfx1150).
  Includes the executable, runtime data and licenses. No service is started.
 CONTROL
 export SOURCE_DATE_EPOCH

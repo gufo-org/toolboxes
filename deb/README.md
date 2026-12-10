@@ -9,12 +9,12 @@ For a manual Debian-only release, run `Publish Stable Gufo Releases` with
 also set `replace-deb-assets=true`. Windows and OCI jobs are skipped in this mode.
 Existing release assets are never overwritten automatically.
 
-The package targets Debian 13 (trixie), amd64, and AMD Strix Halo (gfx1151).
+The package targets Debian 13 (trixie), amd64, and AMD Strix Halo (gfx1151) or Strix Point (gfx1150).
 It contains the executable, upstream-installed runtime data, and licenses.
 It starts no service, downloads no models, and requires no Nix installation.
 
 The native build uses AMD's ROCm 10.1 Debian 13 packages, including the
-`gfx1151` BLAS kernel libraries. The builder installs the missing header-only
+`gfx1150` and `gfx1151` BLAS kernel libraries. The builder installs the missing header-only
 libraries from the pinned upstream 10.1 source release. It does not include the additional ROCr patch
 applied by the Nix build, so it is not identical to the OCI runtime.
 For the XDNA NPU, the builder compiles XRT and its amdxdna plugin with
