@@ -19,7 +19,7 @@ jobs:
   prune:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Remove legacy SHA-only versions
         env:
@@ -27,7 +27,7 @@ jobs:
         run: python3 tools/prune-sha-images.py --apply
 
       - name: Prune old untagged container versions in GHCR
-        uses: snok/container-retention-policy@v3.1.0
+        uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
         with:
           account: gufo-org
           # gufo-deb-cache: each release overwrites the Debian layer cache tags.
