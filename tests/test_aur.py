@@ -1,10 +1,13 @@
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.machinery
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +56,34 @@ def git(*args, cwd):
     return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+class FakeCodeberg(BaseHTTPRequestHandler):
+    """The two Forgejo API calls propose-codeberg makes after its push."""
+
+    pulls = []
+    requests = []
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.requests.append(('GET', self.path, self.headers['Authorization'], None))
+        page = int(self.path.rsplit('page=', 1)[1])
+        self.reply(200, self.pulls[(page - 1) * 50:page * 50])
+
+    def do_PATCH(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.requests.append(('PATCH', self.path, self.headers['Authorization'], body))
+        self.reply(200, {'assignees': [{'login': login} for login in body['assignees']]})
+
+
 class ProposeCodebergTests(unittest.TestCase):
     """Runs aur/propose-codeberg against a local Git remote with a fake makepkg."""
 
@@ -76,8 +107,15 @@ class ProposeCodebergTests(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / 'makepkg').write_text('#!/bin/sh\ngrep -E "^(pkgver|pkgrel|sha256sums)=" PKGBUILD\n')
         (bin_dir / 'makepkg').chmod(0o755)
+        # The Codeberg API, so no test reaches the network.
+        FakeCodeberg.pulls, FakeCodeberg.requests = [], []
+        server = ThreadingHTTPServer(('127.0.0.1', 0), FakeCodeberg)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
         self.env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
                     'SOURCE_TARBALL': str(self.tarball), 'CODEBERG_URL': str(self.tmp / 'remote.git'),
+                    'CODEBERG_API': f'http://127.0.0.1:{server.server_port}/api/v1',
                     'GIT_AUTHOR_NAME': 'test', 'GIT_AUTHOR_EMAIL': 'test@example.invalid',
                     'GIT_COMMITTER_NAME': 'test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid'}
 
@@ -170,6 +208,30 @@ class ProposeCodebergTests(unittest.TestCase):
         self.assertEqual(git('diff', '--name-only', 'main', ref, cwd=remote).split(),
                          ['gufo/.SRCINFO', 'gufo/PKGBUILD'])
         self.assertIn('pkgver=0.41.0', git('show', f'{ref}:gufo/PKGBUILD', cwd=remote))
+
+    def test_assigns_the_pull_request_to_the_maintainer(self):
+        other = {'title': 'gufo: update to 0.41.0', 'user': {'login': 'someone-else'}, 'number': 3}
+        FakeCodeberg.pulls = [other] * 50 + [
+            {'title': 'gufo: update to 0.41.0', 'user': {'login': 'gufo-bot'}, 'number': 7}]
+        result = self.propose(CODEBERG_USER='gufo-bot', CODEBERG_TOKEN='secret-token')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Assigned pull request #7 to radupotop.', result.stdout)
+        self.assertNotIn('::warning::', result.stdout)
+        self.assertEqual(FakeCodeberg.requests[-1],
+                         ('PATCH', '/api/v1/repos/radupotop/pkgbuilds/issues/7', 'token secret-token',
+                          {'assignees': ['radupotop']}))
+
+    def test_warns_when_it_cannot_assign(self):
+        result = self.propose(CODEBERG_USER='gufo-bot', CODEBERG_TOKEN='secret-token')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no open pull request titled "gufo: update to 0.41.0" by gufo-bot', result.stderr)
+        self.assertIn('::warning::Could not assign the Codeberg pull request to radupotop', result.stdout)
+        self.assertNotIn('secret-token', result.stdout + result.stderr)
+
+    def test_empty_assignee_skips_the_api(self):
+        result = self.propose(CODEBERG_USER='gufo-bot', CODEBERG_TOKEN='secret-token', CODEBERG_ASSIGNEE='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(FakeCodeberg.requests, [])
 
 
 if __name__ == '__main__':

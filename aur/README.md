@@ -93,12 +93,20 @@ pull request titled `gufo: update to <version>` without a fork and without
 write access to the maintainer's repository; running it again for the same
 version updates that pull request.
 
+A push cannot set assignees, so the script then assigns the pull request to
+the maintainer (`radupotop`) through the Codeberg API, which makes Codeberg
+notify them. That needs write access to the maintainer's repository and the
+`write:issue` token scope; if it fails, the job warns and the pull request
+stays open unassigned. Set `CODEBERG_ASSIGNEE` to another account, or to an
+empty value to skip it.
+
 It needs a Codeberg account for Gufo:
 
 - `CODEBERG_USER` (repository variable): the account name.
 - `CODEBERG_TOKEN` (repository secret): an access token of that account with
   the `write:repository` scope, which Git pushes need even when the account
-  has no access to the target repository.
+  has no access to the target repository, and `write:issue` to assign the
+  pull request.
 
 Without them the job only prints the proposed diff, with a warning. Run
 `Propose AUR Update` by hand to retry or preview one release; it defaults to a

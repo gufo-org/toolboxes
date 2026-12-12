@@ -10,11 +10,14 @@
 #   CODEBERG_USER, CODEBERG_TOKEN  account and access token (not needed with --dry-run)
 #   CODEBERG_REPO                  owner/name, default radupotop/pkgbuilds
 #   CODEBERG_BRANCH                target branch, default main
+#   CODEBERG_ASSIGNEE              account the pull request is assigned to,
+#                                  default radupotop; empty to skip (assigning
+#                                  needs write access and the write:issue scope)
 #   SRCINFO_IMAGE                  image with makepkg when the host has none,
 #                                  default archlinux:base-devel
 #   OUT_DIR                        if set, the proposed diff is written there
-#   CODEBERG_URL, SOURCE_TARBALL   tests only: another Git remote instead of
-#                                  Codeberg, a local file instead of the download
+#   CODEBERG_URL, CODEBERG_API,    tests only: another Git remote and API instead
+#   SOURCE_TARBALL                 of Codeberg, a local file instead of the download
 #
 # Recipe changes: aur/codeberg-base names the Codeberg commit aur/gufo was last
 # synced with. Ignoring the release fields, if only Codeberg changed since then,
@@ -40,6 +43,8 @@ version=${tag#v}
 repo=${CODEBERG_REPO:-radupotop/pkgbuilds}
 branch=${CODEBERG_BRANCH:-main}
 remote=${CODEBERG_URL:-https://codeberg.org/${repo}.git}
+api=${CODEBERG_API:-https://codeberg.org/api/v1}
+assignee=${CODEBERG_ASSIGNEE-radupotop}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if [[ "$dry_run" != true && ( -z "${CODEBERG_USER:-}" || -z "${CODEBERG_TOKEN:-}" ) ]]; then
   echo "CODEBERG_USER and CODEBERG_TOKEN are required without --dry-run" >&2
@@ -170,3 +175,51 @@ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://codeberg.org/.extraheader \
     -o description="{base64}$(printf '%s' "$description" | base64 -w0)" \
     -o force-push=true
 echo "Opened or updated the Codeberg pull request for gufo ${version}."
+
+# A Git push cannot set assignees, so assign the maintainer through the API:
+# Codeberg notifies assignees even when they miss the pull request email. The
+# pull request is already open, so a failure here only warns.
+if [[ -n "$assignee" ]]; then
+  if ! CODEBERG_API="$api" REPO="$repo" TITLE="$title" ASSIGNEE="$assignee" python3 - <<'PY'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+api, repo = os.environ['CODEBERG_API'], os.environ['REPO']
+user, title, assignee = os.environ['CODEBERG_USER'], os.environ['TITLE'], os.environ['ASSIGNEE']
+headers = {'Authorization': f"token {os.environ['CODEBERG_TOKEN']}",
+           'Accept': 'application/json', 'Content-Type': 'application/json'}
+
+
+def call(method, path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(f'{api}/repos/{repo}{path}', data=data, method=method, headers=headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+try:
+    number, page = None, 1
+    while number is None:
+        pulls = call('GET', f'/pulls?state=open&limit=50&page={page}')
+        if not pulls:
+            break
+        number = next((p['number'] for p in pulls
+                       if p['title'] == title and p['user']['login'] == user), None)
+        page += 1
+    if number is None:
+        sys.exit(f'no open pull request titled "{title}" by {user}')
+    issue = call('PATCH', f'/issues/{number}', {'assignees': [assignee]})
+    assigned = [a['login'] for a in issue.get('assignees') or []]
+    if assignee not in assigned:
+        sys.exit(f'pull request #{number} has assignees {assigned}, not {assignee}')
+    print(f'Assigned pull request #{number} to {assignee}.')
+except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
+    sys.exit(f'Codeberg API request failed: {error}')
+PY
+  then
+    echo "::warning::Could not assign the Codeberg pull request to ${assignee}; assign it by hand."
+  fi
+fi
