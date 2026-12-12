@@ -33,6 +33,22 @@
           rocmPackages = engines.${system}.default.rocmPackages;
         }) ];
       });
+      # rocprofiler-sdk for the development image. It has no GPU-target code,
+      # but in the engine's package set (gfx1150 and gfx1151) its build
+      # dependencies do (RCCL, and with it a second LLVM and Clang), and
+      # gufo.cachix.org holds none of that: the image build compiled them for
+      # about three hours. Gufo's development shell uses the gfx1151 set's
+      # build, which the cache serves. Engine pins without that input keep the
+      # engine's own set.
+      rocprofilerSdk = forAllSystems (system:
+        let
+          rocm10 =
+            if gufo-engine.inputs ? nixpkgs-rocm10 then
+              (import gufo-engine.inputs.nixpkgs-rocm10 { inherit system; }).rocmPackages_10
+            else
+              { };
+        in
+        (rocm10.gfx1151 or pkgs.${system}.rocmPackages).rocprofiler-sdk);
       containerUid = 1000;
       containerGid = 1000;
       containerUser = "${toString containerUid}:${toString containerGid}";
@@ -185,6 +201,7 @@
               // {
                 inherit engine commonArchiveOwnershipCommands variant;
                 gpuEnv = gpuEnv system;
+                rocprofilerSdk = rocprofilerSdk.${system};
               }
             ))
           ];

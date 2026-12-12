@@ -1,6 +1,7 @@
 {
   p,
   engine,
+  rocprofilerSdk,
   commonRuntimePkgs,
   ociFilesystemCommands,
   commonArchiveOwnershipCommands,
@@ -31,7 +32,7 @@ let
       p.ninja
       p.gdb
       p.clang-tools
-      p.rocmPackages.rocprofiler-sdk
+      rocprofilerSdk
       p.rocmPackages.clr
       p.rocmPackages.hipblas
       p.rocmPackages.hipblaslt
