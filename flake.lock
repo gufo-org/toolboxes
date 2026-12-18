@@ -21,19 +21,41 @@
         "type": "github"
       }
     },
+    "donnerkeule": {
+      "inputs": {
+        "nixpkgs": [
+          "gufo-engine",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797532506,
+        "narHash": "sha256-AK2LO1PDqMlPmYzDBuo4kMjSc7q+x+twR2NsgafY+L0=",
+        "owner": "gufo-org",
+        "repo": "donnerkeule",
+        "rev": "bc3fee1dad2a383a54b16dc75a786392f2c69dfe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "gufo-org",
+        "repo": "donnerkeule",
+        "type": "github"
+      }
+    },
     "gufo-engine": {
       "inputs": {
         "audio-cpp": "audio-cpp",
+        "donnerkeule": "donnerkeule",
         "nixpkgs": "nixpkgs",
         "nixpkgs-rocm10": "nixpkgs-rocm10",
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1797504043,
-        "narHash": "sha256-Ugfj4nS/sH9z0CyqD2mhHrCnuzEP9NZhk+QCv+CmqjE=",
+        "lastModified": 1797589920,
+        "narHash": "sha256-Tu/NnaJDwi0dcCC4v0toSbgYSkA53u85gUdSawYB5+o=",
         "owner": "gufo-org",
         "repo": "gufo",
-        "rev": "3803461f11310375ad34a6a8453b2420ca49b920",
+        "rev": "0c66c415ca5ab916934fa5f5eaa027bfe18f8220",
         "type": "github"
       },
       "original": {
