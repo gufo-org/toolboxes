@@ -22,7 +22,7 @@ amdgpu.gttsize=126976 ttm.pages_limit=32505856
 
 For another size, `amdgpu.gttsize` is your RAM in MiB minus 4096, and `ttm.pages_limit` is that value times 256 (4 KiB pages). After rebooting, `/sys/class/drm/card*/device/mem_info_vram_total` reads 512 MiB and `mem_info_gtt_total` about your RAM minus 4 GiB.
 
-With a GTT limit well below RAM, Gufo still runs, but its RAM cache cannot borrow session memory that has not been used yet. See Gufo's [memory settings](https://github.com/gufo-org/gufo/blob/main/docs/install.md#memory-settings).
+With a GTT limit well below RAM, Gufo still runs, but its RAM cache cannot borrow session memory that has not been used yet. See Gufo's [memory settings](https://github.com/gufo-org/gufo/blob/main/docs/install/host.md#memory-settings).
 
 ---
 
