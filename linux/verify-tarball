@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# linux/verify-tarball TARBALL VERSION
+#
+# Run in a fresh container of any glibc distribution (Arch Linux, Fedora,
+# Ubuntu...) that has only a shell, coreutils, tar and gzip: no ROCm, no Nix.
+# Checks the archive, that every library resolves inside it, that it still
+# runs after moving it, and runs `gufo diagnose`.
+set -euo pipefail
+trap 'echo "Linux archive verification failed at line $LINENO" >&2' ERR
+[[ $# == 2 ]] || { echo 'usage: linux/verify-tarball TARBALL VERSION' >&2; exit 2; }
+tarball=$(realpath "$1")
+version=$2
+name="gufo-v${version}-linux-x86_64"
+[[ $(basename "$tarball") == "$name.tar.gz" ]]
+(cd "$(dirname "$tarball")" && sha256sum --check "$name.tar.gz.sha256")
+if [[ -r /etc/os-release ]]; then echo "Verifying on $(grep -m1 "^PRETTY_NAME=" /etc/os-release | cut -d= -f2-)"; fi
+for dir in /opt/rocm /nix/store; do
+  if [[ -e $dir ]]; then echo "$dir exists: not a clean environment" >&2; exit 1; fi
+done
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar -xzf "$tarball" -C "$work"
+[[ $(ls -A "$work") == "$name" ]]
+root=$(realpath "$work/$name")
+
+check_identity() {
+  local actual
+  actual=$("$1/bin/gufo" --version)
+  actual=${actual%%$'\n'*}
+  [[ $actual == "gufo version $version ("* ]] || { echo "Unexpected identity: $actual" >&2; exit 1; }
+}
+
+# The launcher execs the bundled loader; a copy of it beside the original
+# that adds --list prints what the executable would load, with the same
+# --library-path. Every resolved path must lie in the archive.
+check_libraries() {
+  local trace lister
+  lister="$(dirname "$1")/.list-$(basename "$1")"
+  grep -q '^exec ".*" --library-path ' "$1"
+  sed 's/^exec \("[^"]*"\) --library-path /exec \1 --list --library-path /' "$1" > "$lister"
+  chmod +x "$lister"
+  trace=$("$lister")
+  rm "$lister"
+  printf '%s\n' "$trace"
+  if grep -q 'not found' <<< "$trace"; then exit 1; fi
+  if grep -E '=> /' <<< "$trace" | grep -vF "=> $root/"; then
+    echo "$1 loads a library from outside the archive" >&2
+    exit 1
+  fi
+}
+
+check_identity "$root"
+"$root/bin/gufo" --help > /dev/null
+for program in gufo ffmpeg ffprobe; do check_libraries "$root/bin/$program"; done
+ffmpeg_version=$("$root/bin/ffmpeg" -hide_banner -version)
+echo "${ffmpeg_version%%$'\n'*}"
+for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md licenses/bundled.txt licenses/closure.txt; do
+  test -s "$root/$file"
+done
+if grep -rlF /nix/store "$root/bin/gufo" "$root/bin/ffmpeg" "$root/bin/ffprobe"; then exit 1; fi
+# Diagnose reports the GPU, driver and memory settings it finds; without a GPU
+# (hosted CI) it still has to start and report.
+status=0
+"$root/bin/gufo" diagnose > "$work/diagnose.txt" 2>&1 || status=$?
+cat "$work/diagnose.txt"
+[[ -s $work/diagnose.txt ]]
+if [[ -e /dev/kfd && $status != 0 ]]; then echo "gufo diagnose failed with a GPU present ($status)" >&2; exit 1; fi
+# Relocatable: nothing records the extraction directory.
+mv "$root" "$work/moved"
+root="$work/moved"
+check_identity "$root"
+check_libraries "$root/bin/gufo"
+echo "gufo $version archive verified (diagnose exit status $status)"

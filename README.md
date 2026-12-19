@@ -65,10 +65,17 @@ The community [AUR package](https://aur.archlinux.org/packages/gufo) is built
 from a copy of its recipe on every Gufo release pull request, and each release
 proposes the version bump to its maintainer. See [`aur/README.md`](aur/README.md).
 
+Stable releases also attach `gufo-vX.Y.Z-linux-x86_64.tar.gz` and a SHA-256
+checksum: the `gufo-runtime` image's engine with its whole runtime closure
+(glibc, patched ROCm 10.1, XRT, FFmpeg), relocatable and runnable on any
+glibc-based x86-64 distribution without ROCm or Nix installed. Extract it and
+run `bin/gufo`. Each build is checked in clean Arch Linux, Fedora and Ubuntu
+containers. See [`linux/README.md`](linux/README.md).
+
 Gufo creates each release as a draft. Once the images are pushed and the
-Windows and Debian assets are attached, the workflow publishes it, so a release
-is never public without its assets. A `windows-only` or `deb-only` run doesn't
-publish: publish that draft by hand.
+Windows, Debian and Linux assets are attached, the workflow publishes it, so a
+release is never public without its assets. A `windows-only`, `deb-only` or
+`linux-only` run doesn't publish: publish that draft by hand.
 
 The examples use rootless Podman with `crun`. `--userns=keep-id:uid=1000,gid=1000`
 maps the invoking host user to the image's `gufo` account, so writable bind

@@ -18,6 +18,6 @@ jobs:
       - name: Check shell syntax
         run: |
           for script in tools/merge-dependency-pr tools/publish-edge tools/request-windows-release deb/publish-apt deb/verify-apt \
-            aur/build-aur aur/propose-codeberg; do
+            aur/build-aur aur/propose-codeberg linux/build-tarball linux/verify-tarball; do
             bash -n "$script"
           done

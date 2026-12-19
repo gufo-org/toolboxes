@@ -216,6 +216,9 @@
         nixpkgs.lib.mergeAttrsList (map (module: module.packages) imageModules.${system})
         // {
           default = self.packages.${system}.gufo-runtime-image;
+          # The engine inside gufo-runtime-release-image, for the portable
+          # Linux release archive (linux/build-tarball).
+          gufo-release = engines.${system}.release;
         }
       );
 
