@@ -229,16 +229,33 @@ def main():
         subprocess.run(['nix', '--extra-experimental-features', 'nix-command', 'build', '--no-link',
                         '--keep-going', *sorted(wanted)], check=True)
 
+    def fetch(drv):
+        """URLs, revision and hash of a fixed-output (fetch) derivation; None otherwise."""
+        attrs = attributes(derivations[drv])
+        digest = attrs.get('outputHash') or next(
+            (o.get('hash') for o in derivations[drv]['outputs'].values() if o.get('hash')), None)
+        if not digest:
+            return None
+        return {'urls': as_list(attrs.get('urls')) or as_list(attrs.get('url')),
+                'rev': attrs.get('rev'), 'hash': digest}
+
+    def fetches(drv, seen):
+        """The fetches a derived source (an unpacked subdirectory, a patched tree) is made from."""
+        if drv in seen:
+            return []
+        seen.add(drv)
+        if (found := fetch(drv)) is not None:
+            return [found]
+        return [item for name in inputs(drv) if not TOOLING.match(strip_hash(name))
+                for item in fetches(name, seen)]
+
     def fetch_details(owner, path):
         drv = source_derivation(path)
-        attrs = attributes(derivations[drv]) if drv else {}
-        urls = as_list(attrs.get('urls')) or as_list(attrs.get('url'))
-        details = {'path': path, 'urls': urls, 'rev': attrs.get('rev'),
-                   'hash': attrs.get('outputHash')}
-        if drv and not details['hash']:
-            details['hash'] = next((o.get('hash') for o in derivations[drv]['outputs'].values()
-                                    if o.get('hash')), None)
-        return details
+        direct = fetch(drv) if drv else None
+        if direct is not None:
+            return {'path': path, **direct, 'plain': False, 'from': []}
+        return {'path': path, 'urls': [], 'rev': None, 'hash': None, 'plain': drv is None,
+                'from': fetches(drv, set()) if drv else []}
 
     rows, missing = [], []
     for component in bundled:
@@ -302,7 +319,15 @@ The same sources are publicly available now:
                     line += f" at `{item['rev']}`"
                 if item['hash']:
                     line += f" ({item['hash']})"
+                if item['plain']:
+                    line += ', a file of the pinned Nix expressions'
                 out.write(line + '\n')
+                for upstream in item['from']:
+                    line = '  - Made from ' + (', '.join(f'<{url}>' for url in upstream['urls'])
+                                           or 'a fixed-output derivation')
+                    if upstream['rev']:
+                        line += f" at `{upstream['rev']}`"
+                    out.write(line + f" ({upstream['hash']})\n")
             out.write('\n')
     if missing:
         print('No license file found in the source of:\n  ' + '\n  '.join(missing), file=sys.stderr)
