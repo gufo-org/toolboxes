@@ -35,9 +35,15 @@ without Nix:
   library search path.
 - Licenses: Gufo's `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` at the
   top, and `licenses/` with `bundled.txt` (the bundled store paths),
-  `closure.txt` (the full runtime closure) and the license files those
-  packages install. The store path names identify each component's nixpkgs
-  derivation and so its source.
+  `closure.txt` (the full runtime closure) and, for each bundled component,
+  the license files it installs plus the license texts of its own source
+  (`<component>/source/`: COPYING, LICENSE, NOTICE and similar files, up to
+  three directories deep, outside test and example trees). `collect-licenses`
+  takes those from each component's `src` in the derivation graph of
+  `.#gufo-release` and writes `SOURCES.md`: a written offer of the
+  corresponding source for three years, the Gufo and Toolboxes revisions that
+  rebuild everything, and per component its derivation, upstream URL,
+  revision and hash. A component without any license text fails the build.
 - `README.md`, from `README.tarball.md`: usage, requirements and limitations.
 
 The archive is reproducible for a given engine build: sorted entries, owner
@@ -51,9 +57,10 @@ Gufo itself compiles), runs `build-tarball`, then `verify-tarball` in clean
 `archlinux:base`, `fedora:latest` and `ubuntu:24.04` containers, and keeps the
 archive as an Actions artifact. `verify-tarball` checks the checksum and
 layout, that the executables resolve every library inside the archive, the
-version, `gufo --help`, the bundled FFmpeg, the licenses and `gufo diagnose`
-(hosted runners have no GPU, so a failing diagnose only fails when `/dev/kfd`
-exists), and runs it again after moving the directory.
+version, `gufo --help`, the bundled FFmpeg, the licenses (a license text and
+a `SOURCES.md` entry for every bundled component) and `gufo diagnose`
+(hosted runners have no GPU, so a failing diagnose only fails when
+`/dev/kfd` exists), and runs it again after moving the directory.
 
 `publish_release.yml` calls it for the release tag in parallel with the Debian
 and image jobs (`build-linux`), and `publish-linux` attaches the archive and
@@ -77,6 +84,7 @@ Add `--device /dev/kfd --device /dev/dri --device /dev/accel` to run
 `gufo diagnose` against the GPU and NPU.
 
 The files here have these responsibilities: `build-tarball` packs and
-archives a built engine, `verify-tarball` checks the archive in a clean
+archives a built engine, `collect-licenses` gathers the bundled components'
+license texts and writes `SOURCES.md`, `verify-tarball` checks the archive in a clean
 distribution, `README.tarball.md` is the archive's own README, and this file
 documents the build.
