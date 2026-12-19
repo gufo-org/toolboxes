@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# linux/build-tarball GUFO_SOURCE PACKAGE OUTPUT
+#
+# GUFO_SOURCE is a checkout of the Gufo revision, PACKAGE the result of
+# `nix build .#gufo-release` for that revision (the engine of the
+# gufo-runtime release image). Writes gufo-vX.Y.Z-linux-x86_64.tar.gz and its
+# .sha256 to OUTPUT.
+set -euo pipefail
+[[ $# == 3 ]] || { echo 'usage: linux/build-tarball GUFO_SOURCE PACKAGE OUTPUT' >&2; exit 2; }
+source=$(realpath "$1")
+package=$(realpath "$2")
+mkdir -p "$3"
+out=$(realpath "$3")
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+version=$(tr -d '[:space:]' < "$source/version.txt")
+revision=$(git -C "$source" rev-parse HEAD)
+name="gufo-v${version}-linux-x86_64"
+work=$(mktemp -d)
+# The packer copies read-only store directories.
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+# Gufo's own packer (its devlab GPU hosts run the same layout without Nix):
+# the executable runs through the closure's glibc loader with a
+# --library-path holding the patched ROCr first, then the rest of the pinned
+# closure. Nothing is loaded from the host.
+packer="$source/tools/ci/linux_artifact.py"
+[[ -f $packer ]] || { echo "Gufo $version has no tools/ci/linux_artifact.py" >&2; exit 1; }
+root="$work/$name"
+mkdir "$root"
+python3 "$packer" pack --package "$package" --revision "$revision" --output "$root/bin"
+python3 "$packer" verify --source "$root/bin" --revision "$revision"
+licenses="$root/bin/share/licenses/gufo"
+for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
+  cp "$licenses/$file" "$root/$file"
+done
+# Every bundled runtime directory is a Nix store path name; with the closure
+# list this identifies the exact component, version and source of each file.
+# License files the packages install travel with them.
+mkdir -p "$root/licenses"
+nix-store --query --requisites "$package" | sed 's|^/nix/store/||' | sort > "$root/licenses/closure.txt"
+(cd "$root/runtime" && ls -1) > "$root/licenses/bundled.txt"
+while IFS= read -r component; do
+  store="/nix/store/$component"
+  for doc in "$store"/share/licenses "$store"/share/doc; do
+    [[ -d $doc ]] || continue
+    while IFS= read -r -d '' file; do
+      relative=${file#"$store"/share/}
+      mkdir -p "$root/licenses/$component/$(dirname "$relative")"
+      cp -L "$file" "$root/licenses/$component/$relative"
+    done < <(find "$doc" \( -type f -o -type l \) -iregex '.*/\(copying\|licen[cs]e\|notice\)[^/]*' -print0)
+  done
+done < "$root/licenses/bundled.txt"
+sed -e "s/@VERSION@/$version/g" -e "s/@REVISION@/$revision/g" "$here/README.tarball.md" > "$root/README.md"
+chmod -R u+w,go-w,a+rX "$root"
+export SOURCE_DATE_EPOCH
+SOURCE_DATE_EPOCH=$(git -C "$source" show -s --format=%ct HEAD)
+tarball="$name.tar.gz"
+tar --create --directory "$work" --sort=name --format=gnu \
+  --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner "$name" \
+  | gzip -n -9 > "$out/$tarball"
+(cd "$out" && sha256sum "$tarball" > "$tarball.sha256")
+du -sh "$root" "$out/$tarball"

@@ -1,0 +1,113 @@
+name: Build Linux Archive
+
+# Builds gufo-vX.Y.Z-linux-x86_64.tar.gz, a relocatable Gufo for any glibc
+# Linux distribution, from the engine inside the gufo-runtime release image,
+# and runs it in clean Arch Linux, Fedora and Ubuntu containers. The stable
+# release workflow calls it with the tag and attaches the result; run it by
+# hand to check a tag or commit. Pull requests here that change the archive
+# build it from Gufo main, because Gufo's next release builds whatever reaches
+# main.
+on:
+  pull_request:
+    paths:
+      - 'linux/**'
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/linux_tarball.yml'
+  workflow_call:
+    inputs:
+      gufo-ref:
+        description: Gufo commit or tag to package
+        required: true
+        type: string
+    outputs:
+      version:
+        description: Gufo version in the archive name
+        value: ${{ jobs.build.outputs.version }}
+  workflow_dispatch:
+    inputs:
+      gufo-ref:
+        description: Gufo commit or tag to package, for example v0.43.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Linux archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      # The ROCm closure and the archive's staging copy both need space.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h
+
+      # Called from another repository, the scripts come from Toolboxes main;
+      # run here, from the dispatched ref.
+      - name: Check out Toolboxes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/toolboxes
+          ref: ${{ github.repository == 'gufo-org/toolboxes' && github.sha || 'main' }}
+          path: toolboxes
+          persist-credentials: false
+
+      - name: Check out Gufo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/gufo
+          ref: ${{ inputs.gufo-ref || 'main' }}
+          path: gufo
+          persist-credentials: false
+
+      - name: Identify the Gufo revision
+        id: source
+        run: |
+          echo "version=$(tr -d '[:space:]' < gufo/version.txt)" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git -C gufo rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gufo.cachix.org
+            extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      # The same derivation as the engine in gufo-runtime-release-image, so
+      # the archive and the image carry the same build of Gufo and its ROCm.
+      - name: Build the release engine
+        env:
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          nix build --override-input gufo-engine "github:gufo-org/gufo/$REVISION" \
+            ./toolboxes#gufo-release --out-link result-gufo --print-build-logs --cores 4 --max-jobs 1
+
+      - name: Package the archive
+        run: toolboxes/linux/build-tarball gufo result-gufo release
+
+      - name: Verify in clean Arch Linux, Fedora and Ubuntu containers
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          for image in archlinux:base fedora:latest ubuntu:24.04; do
+            docker run --rm -v "$PWD/toolboxes:/work:ro" -v "$PWD/release:/release:ro" "$image" \
+              /work/linux/verify-tarball "/release/gufo-v${VERSION}-linux-x86_64.tar.gz" "$VERSION"
+          done
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-release-${{ steps.source.outputs.version }}
+          path: |
+            release/*.tar.gz
+            release/*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0

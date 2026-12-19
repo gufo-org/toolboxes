@@ -20,8 +20,18 @@ on:
         required: false
         type: boolean
         default: false
+      linux-only:
+        description: Build and upload only the Linux archive
+        required: false
+        type: boolean
+        default: false
       replace-deb-assets:
         description: Replace the Debian package and checksum already attached to this tag
+        required: false
+        type: boolean
+        default: false
+      replace-linux-assets:
+        description: Replace the Linux archive and checksum already attached to this tag
         required: false
         type: boolean
         default: false
@@ -55,6 +65,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
           WINDOWS_ONLY: ${{ inputs.windows-only || false }}
           DEB_ONLY: ${{ inputs.deb-only || false }}
+          LINUX_ONLY: ${{ inputs.linux-only || false }}
         shell: bash
         run: |
           set -euo pipefail
@@ -63,8 +74,12 @@ jobs:
             exit 1
           fi
 
-          if [[ "$WINDOWS_ONLY" == true && "$DEB_ONLY" == true ]]; then
-            echo "Choose either windows-only or deb-only, not both" >&2
+          only=0
+          for flag in "$WINDOWS_ONLY" "$DEB_ONLY" "$LINUX_ONLY"; do
+            if [[ "$flag" == true ]]; then only=$((only + 1)); fi
+          done
+          if (( only > 1 )); then
+            echo "Choose at most one of windows-only, deb-only and linux-only" >&2
             exit 1
           fi
 
@@ -81,7 +96,7 @@ jobs:
   # to the repository: there it restores main's caches, where a build here
   # started almost cold and took over an hour.
   publish-windows:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.deb-only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.deb-only || inputs.linux-only)) }}
     needs: prepare
     runs-on: ubuntu-latest
     # Gufo's Windows jobs stop at 120 minutes; this leaves room for queueing.
@@ -164,7 +179,7 @@ jobs:
             "release/gufo-${RELEASE_TAG}-windows-x86_64.zip.sha256"
 
   build-deb:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows-only) }}
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.linux-only)) }}
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -335,8 +350,70 @@ jobs:
             "gufo_${RELEASE_VERSION}-1_amd64.deb" \
             "gufo_${RELEASE_VERSION}-1_amd64.deb.sha256"
 
-  build-and-push:
+  # The relocatable Linux archive, from the engine of the release image.
+  build-linux:
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only)) }}
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/linux_tarball.yml
+    with:
+      gufo-ref: ${{ needs.prepare.outputs.tag }}
+
+  publish-linux:
+    needs: [prepare, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check the archive version
+        env:
+          BUILT_VERSION: ${{ needs.build-linux.outputs.version }}
+        run: |
+          if [[ "$BUILT_VERSION" != "$RELEASE_VERSION" ]]; then
+            echo "Tag ${RELEASE_TAG} built version ${BUILT_VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Download the Linux archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-release-${{ needs.prepare.outputs.version }}
+          path: release
+
+      - name: Create Gufo release app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: gufo-org
+          repositories: gufo
+          permission-contents: write
+
+      - name: Attach Linux assets to the Gufo release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPLACE_LINUX_ASSETS: ${{ github.event_name == 'workflow_dispatch' && inputs.replace-linux-assets }}
+        working-directory: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="gufo-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          sha256sum --check "$archive.sha256"
+          gh release view "$RELEASE_TAG" --repo gufo-org/gufo
+          upload_args=()
+          if [[ "$REPLACE_LINUX_ASSETS" == true ]]; then
+            upload_args+=(--clobber)
+          fi
+          gh release upload "$RELEASE_TAG" --repo gufo-org/gufo "${upload_args[@]}" \
+            "$archive" "$archive.sha256"
+
+  build-and-push:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only || inputs.linux-only)) }}
     needs: prepare
     runs-on: ubuntu-latest
     permissions:
@@ -423,9 +500,10 @@ jobs:
   publish-release:
     # Gufo creates its release as a draft, so every asset is attached before
     # the release is public and, with immutable releases, before it is locked.
-    # A windows-only or deb-only run doesn't publish: publish that draft by hand.
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only)) }}
-    needs: [prepare, publish-windows, build-deb, build-and-push]
+    # A windows-only, deb-only or linux-only run doesn't publish: publish that
+    # draft by hand.
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only || inputs.linux-only)) }}
+    needs: [prepare, publish-windows, build-deb, publish-linux, build-and-push]
     runs-on: ubuntu-latest
     permissions: {}
     env:
