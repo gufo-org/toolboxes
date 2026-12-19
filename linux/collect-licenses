@@ -286,8 +286,9 @@ installs.
 For at least three years after the release that contains this archive, and
 for as long as that release is offered for download, the Gufo project offers
 to give any third party a complete machine-readable copy of the corresponding
-source code of every component in this archive, for no more than the cost of
-physically performing the distribution. Ask for it in an issue at
+source code of every component in this archive, on a medium customarily used
+for software interchange, for no more than the cost of physically performing
+the distribution. Ask for it in an issue at
 <https://github.com/gufo-org/gufo/issues> naming this archive's version.
 
 The same sources are publicly available now:
