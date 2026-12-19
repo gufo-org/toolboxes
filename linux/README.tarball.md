@@ -46,7 +46,7 @@ helps nor conflicts.
 | `bin/manifest.json` | Revision, executable SHA-256 and library search path |
 | `runtime/` | The bundled libraries, one directory per Nix store path |
 | `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` | Gufo's licenses |
-| `licenses/` | `bundled.txt` (the bundled components), `closure.txt` (the full Nix closure they come from) and the license files those components install |
+| `licenses/` | `SOURCES.md` (the written offer of source, and each component's derivation, upstream source and hash), `bundled.txt` (the bundled components), `closure.txt` (the full Nix closure they come from), and per component the license texts from its source and any license files it installs |
 
 The runtime libraries keep only the GPU kernels for `gfx1150` and `gfx1151`.
 

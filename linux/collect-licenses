@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""linux/collect-licenses PACKAGE ROOT GUFO_REVISION TOOLBOXES_REVISION
+
+Copies the license texts of every component bundled in ROOT/runtime (as listed
+in ROOT/licenses/bundled.txt) from that component's source into
+ROOT/licenses/<component>/source/, and writes ROOT/licenses/SOURCES.md: the
+written offer of source and, per component, its Nix derivation and the source
+it was built from (URL, revision, hash).
+
+PACKAGE is the `nix build .#gufo-release` result whose closure the archive
+bundles. Sources come from the Nix derivation graph of PACKAGE: each
+component's `src`/`srcs`, realised with `nix build` (substituted from the
+binary caches or fetched from their upstream URLs). A component built without
+a source of its own (a symlinkJoin or a copy of other packages) takes the
+sources of the derivations it is built from.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path, PurePosixPath
+
+STORE = '/nix/store/'
+# Basename prefixes of license and notice files, case-insensitive: COPYING,
+# COPYINGv3, COPYING.LIB, LICENSE.TXT, LICENSE-APACHE, LICENSES, NOTICE...
+LICENSE_NAME = re.compile(r'^(copying|copyright|licen[cs]es?|notices?|patents|unlicense)', re.I)
+# Directories that hold one file per license (REUSE LICENSES/, docs/licenses/).
+LICENSE_DIR = re.compile(r'^licen[cs]es$', re.I)
+# Code that merely shares the name (license.c, licenses.py).
+CODE = re.compile(r'\.(c|cc|cpp|cxx|h|hh|hpp|py|pyc|js|ts|go|rs|java|cmake|in|sh|pl|rb'
+                  r'|html?|json|ya?ml|xml|m4|o|so)$', re.I)
+SKIP_DIR = re.compile(r'^(tests?|testdata|testsuite|unittests?|examples?|benchmarks?|\.git)$', re.I)
+# Depth below the source root: LLVM keeps llvm/LICENSE.TXT, ROCm's monorepos
+# projects/<name>/LICENSE.md.
+MAX_DEPTH = 3
+# Packages whose source has no license file: the files carrying their
+# license notice. A C header keeps only its leading comments.
+NOTICE_FILES = {
+    'libdrm': ['xf86drm.h'],
+    'libglvnd': ['README.md'],
+}
+ARCHIVE = re.compile(r'\.(tar(\.[a-z0-9]+)?|tgz|tbz2?|txz)$', re.I)
+# Build tooling a source-less derivation runs, not part of what it installs.
+TOOLING = re.compile(r'^(stdenv-|bash-|lndir-|rdfind-|zstd-|coreutils-|patchelf-|make-shell-wrapper|'
+                     r'make-binary-wrapper|hook|.*-hook$)')
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, text=True, capture_output=True, **kwargs).stdout
+
+
+def base(path):
+    return path[len(STORE):] if path.startswith(STORE) else path
+
+
+def strip_hash(name):
+    return name.split('-', 1)[1] if re.match(r'^[0-9a-z]{32}-', name) else name
+
+
+def attributes(derivation):
+    return derivation.get('structuredAttrs') or derivation.get('env') or {}
+
+
+def as_list(value):
+    if not value:
+        return []
+    return value if isinstance(value, list) else value.split()
+
+
+def license_member(relative, notices=()):
+    if relative in notices:
+        return True
+    parts = PurePosixPath(relative).parts
+    if not parts or len(parts) > MAX_DEPTH or any(SKIP_DIR.match(part) for part in parts[:-1]):
+        return False
+    if CODE.search(parts[-1]):
+        return False
+    return bool(LICENSE_NAME.match(parts[-1]) or any(LICENSE_DIR.match(part) for part in parts[:-1]))
+
+
+def strip_top(names):
+    """Names relative to the archive's single top directory, if it has one."""
+    tops = {PurePosixPath(name).parts[0] for name in names if PurePosixPath(name).parts}
+    if len(tops) == 1 and any(len(PurePosixPath(name).parts) > 1 for name in names):
+        return {name: str(PurePosixPath(*PurePosixPath(name).parts[1:]))
+                for name in names if len(PurePosixPath(name).parts) > 1}
+    return {name: name for name in names}
+
+
+def leading_comments(text):
+    """The comment lines a C file starts with: its license header."""
+    kept = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith(('/*', '*', '//')):
+            break
+        kept.append(line)
+    return '\n'.join(kept).strip() + '\n'
+
+
+def inside(path, root):
+    """Whether path is a regular file within root, following links that stay inside it."""
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return resolved.is_relative_to(Path(root).resolve()) and resolved.is_file()
+
+
+def store(data, destination, relative, notices):
+    target = destination / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if relative in notices and Path(relative).suffix in ('.c', '.h'):
+        data = leading_comments(data.decode('utf-8', 'replace')).encode()
+    target.write_bytes(data)
+
+
+def extract(source, destination, notices=()):
+    """Copies the license files of one source (directory, tarball or ZIP); returns their relative paths."""
+    found = []
+    source = Path(source)
+    if source.is_dir():
+        for path in sorted(source.rglob('*')):
+            relative = path.relative_to(source).as_posix()
+            if inside(path, source) and license_member(relative, notices):
+                store(path.read_bytes(), destination, relative, notices)
+                found.append(relative)
+        return found
+    if zipfile.is_zipfile(source):
+        with zipfile.ZipFile(source) as archive:
+            names = strip_top([info.filename for info in archive.infolist() if not info.is_dir()])
+            for name, relative in sorted(names.items(), key=lambda item: item[1]):
+                if license_member(relative, notices):
+                    store(archive.read(name), destination, relative, notices)
+                    found.append(relative)
+        return found
+    try:
+        listing = run('tar', '--list', '--file', str(source)).splitlines()
+    except subprocess.CalledProcessError:
+        if ARCHIVE.search(source.name):
+            raise
+        return found  # A single file, such as a patch or a data table.
+    names = strip_top([name for name in listing if not name.endswith('/')])
+    members = {name: relative for name, relative in names.items() if license_member(relative, notices)}
+    if not members:
+        return found
+    # One pass over the archive: compressed tarballs cannot seek.
+    with tempfile.TemporaryDirectory() as unpacked:
+        subprocess.run(['tar', '--extract', '--file', str(source), '--directory', unpacked,
+                        '--no-same-owner', '--no-same-permissions', '--', *sorted(members)],
+                       check=False)  # A hard link to an unlisted member fails alone; it is skipped below.
+        for name, relative in sorted(members.items(), key=lambda item: item[1]):
+            path = Path(unpacked, name)
+            if not inside(path, unpacked):
+                continue  # A link out of the source, or to an unlisted member.
+            store(path.read_bytes(), destination, relative, notices)
+            found.append(relative)
+    return found
+
+
+def main():
+    if len(sys.argv) != 5:
+        sys.exit('usage: linux/collect-licenses PACKAGE ROOT GUFO_REVISION TOOLBOXES_REVISION')
+    package = Path(sys.argv[1]).resolve(strict=True)
+    root = Path(sys.argv[2])
+    gufo_revision, toolboxes_revision = sys.argv[3], sys.argv[4]
+    shown = json.loads(run('nix', '--extra-experimental-features', 'nix-command',
+                           'derivation', 'show', '--recursive', str(package)))
+    derivations = shown.get('derivations', shown)
+    derivations = {base(name): value for name, value in derivations.items()}
+    producer, unnamed = {}, []
+    for name, derivation in derivations.items():
+        for output in derivation['outputs'].values():
+            if output.get('path'):
+                producer[base(output['path'])] = name
+            else:
+                unnamed.append(name)
+    # The JSON leaves out fixed-output paths (fetched sources); Nix computes
+    # them. Fixed-output derivations have exactly one output.
+    unnamed = sorted(set(unnamed))
+    for start in range(0, len(unnamed), 500):
+        chunk = unnamed[start:start + 500]
+        paths = run('nix-store', '--query', '--outputs', *(STORE + name for name in chunk)).split()
+        if len(paths) != len(chunk):
+            sys.exit('Expected one output per fixed-output derivation')
+        producer.update({base(path): name for path, name in zip(paths, chunk)})
+
+    def inputs(name):
+        found = derivations[name].get('inputs', {}).get('drvs') or derivations[name].get('inputDrvs', {})
+        return [base(drv) for drv in found]
+
+    def source_derivation(path):
+        """The derivation that produces a source path; None for a plain store file."""
+        return producer.get(base(path))
+
+    def sources(name, seen):
+        """(derivation, source path) pairs a derivation is built from."""
+        if name in seen:
+            return []
+        seen.add(name)
+        attrs = attributes(derivations[name])
+        paths = as_list(attrs.get('src')) + as_list(attrs.get('srcs'))
+        if paths:
+            return [(name, path) for path in paths]
+        found = []
+        for drv in inputs(name):
+            if not TOOLING.match(strip_hash(drv)):
+                found += sources(drv, seen)
+        return found
+
+    bundled = (root / 'licenses/bundled.txt').read_text().split()
+    components = {}
+    for component in bundled:
+        drv = producer.get(component)
+        if drv is None:
+            sys.exit(f'{component}: not an output of the derivation graph of {package}')
+        components[component] = (drv, sources(drv, set()))
+
+    # Realise every source in one call: substituted or fetched from upstream.
+    wanted = set()
+    for drv, pairs in components.values():
+        for owner, path in pairs:
+            if not Path(path).exists() and (producer_drv := source_derivation(path)):
+                wanted.add(f'{STORE}{producer_drv}^*')
+    if wanted:
+        subprocess.run(['nix', '--extra-experimental-features', 'nix-command', 'build', '--no-link',
+                        '--keep-going', *sorted(wanted)], check=True)
+
+    def fetch(drv):
+        """URLs, revision and hash of a fixed-output (fetch) derivation; None otherwise."""
+        attrs = attributes(derivations[drv])
+        digest = attrs.get('outputHash') or next(
+            (o.get('hash') for o in derivations[drv]['outputs'].values() if o.get('hash')), None)
+        if not digest:
+            return None
+        return {'urls': as_list(attrs.get('urls')) or as_list(attrs.get('url')),
+                'rev': attrs.get('rev'), 'hash': digest}
+
+    def fetches(drv, seen):
+        """The fetches a derived source (an unpacked subdirectory, a patched tree) is made from."""
+        if drv in seen:
+            return []
+        seen.add(drv)
+        if (found := fetch(drv)) is not None:
+            return [found]
+        return [item for name in inputs(drv) if not TOOLING.match(strip_hash(name))
+                for item in fetches(name, seen)]
+
+    def fetch_details(owner, path):
+        drv = source_derivation(path)
+        direct = fetch(drv) if drv else None
+        if direct is not None:
+            return {'path': path, **direct, 'plain': False, 'from': []}
+        return {'path': path, 'urls': [], 'rev': None, 'hash': None, 'plain': drv is None,
+                'from': fetches(drv, set()) if drv else []}
+
+    rows, missing = [], []
+    for component in bundled:
+        drv, pairs = components[component]
+        attrs = attributes(derivations[drv])
+        found = []
+        for owner, path in pairs:
+            if not Path(path).exists():
+                sys.exit(f'{component}: source {path} could not be realised')
+            destination = root / 'licenses' / component / 'source' / strip_hash(base(path))
+            found += extract(path, destination, NOTICE_FILES.get(attrs.get('pname'), ()))
+        if not found and not any((root / 'licenses' / component).rglob('*')):
+            missing.append(component)
+        rows.append((component, drv, attrs, [fetch_details(owner, path) for owner, path in pairs]))
+
+    with (root / 'licenses/SOURCES.md').open('w') as out:
+        out.write(f"""# Sources of the bundled components
+
+This archive redistributes, in binary form, the components listed below. Some
+of them are licensed under the GNU General Public License or the GNU Lesser
+General Public License (for example glibc, FFmpeg, x264 and x265); their
+license texts, as shipped in each component's source, are in
+`licenses/<component>/source/`, beside any license files the component
+installs.
+
+## Written offer of source
+
+For at least three years after the release that contains this archive, and
+for as long as that release is offered for download, the Gufo project offers
+to give any third party a complete machine-readable copy of the corresponding
+source code of every component in this archive, on a medium customarily used
+for software interchange, for no more than the cost of physically performing
+the distribution. Ask for it in an issue at
+<https://github.com/gufo-org/gufo/issues> naming this archive's version.
+
+The same sources are publicly available now:
+
+- Gufo itself: <https://github.com/gufo-org/gufo/tree/{gufo_revision}>.
+- The Nix expressions that built every component: Gufo's `flake.nix` and
+  `flake.lock` at that revision, which pin nixpkgs, and
+  <https://github.com/gufo-org/toolboxes/tree/{toolboxes_revision}>. In that
+  Toolboxes checkout, `nix build --override-input gufo-engine
+  github:gufo-org/gufo/{gufo_revision} .#gufo-release` rebuilds the archive's
+  contents.
+- Each component's upstream source, listed below: its URL and content hash,
+  and its derivation, which `nix build` fetches and checks against that hash.
+
+## Components
+
+""")
+        for component, drv, attrs, details in rows:
+            label = attrs.get('pname') or strip_hash(component)
+            version = attrs.get('version')
+            out.write(f"### `{component}`\n\n")
+            out.write(f"- Package: {label}{' ' + version if version else ''}\n")
+            out.write(f"- Derivation: `{STORE}{drv}`\n")
+            for item in details:
+                line = f"- Source: `{item['path']}`"
+                if item['urls']:
+                    line += ' from ' + ', '.join(f'<{url}>' for url in item['urls'])
+                if item['rev']:
+                    line += f" at `{item['rev']}`"
+                if item['hash']:
+                    line += f" ({item['hash']})"
+                if item['plain']:
+                    line += ', a file of the pinned Nix expressions'
+                out.write(line + '\n')
+                for upstream in item['from']:
+                    line = '  - Made from ' + (', '.join(f'<{url}>' for url in upstream['urls'])
+                                           or 'a fixed-output derivation')
+                    if upstream['rev']:
+                        line += f" at `{upstream['rev']}`"
+                    out.write(line + f" ({upstream['hash']})\n")
+            out.write('\n')
+    if missing:
+        print('No license file found in the source of:\n  ' + '\n  '.join(missing), file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

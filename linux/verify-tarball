@@ -54,9 +54,17 @@ check_identity "$root"
 for program in gufo ffmpeg ffprobe; do check_libraries "$root/bin/$program"; done
 ffmpeg_version=$("$root/bin/ffmpeg" -hide_banner -version)
 echo "${ffmpeg_version%%$'\n'*}"
-for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md licenses/bundled.txt licenses/closure.txt; do
+for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md licenses/bundled.txt licenses/closure.txt \
+  licenses/SOURCES.md; do
   test -s "$root/$file"
 done
+# Every bundled component carries license texts and a SOURCES.md entry.
+while IFS= read -r component; do
+  [[ -n $(find "$root/licenses/$component" -type f -print -quit) ]] \
+    || { echo "No license text for $component" >&2; exit 1; }
+  grep -qF "### \`$component\`" "$root/licenses/SOURCES.md" \
+    || { echo "$component is missing from licenses/SOURCES.md" >&2; exit 1; }
+done < "$root/licenses/bundled.txt"
 if grep -rlF /nix/store "$root/bin/gufo" "$root/bin/ffmpeg" "$root/bin/ffprobe"; then exit 1; fi
 # Diagnose reports the GPU, driver and memory settings it finds; without a GPU
 # (hosted CI) it still has to start and report.

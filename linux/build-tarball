@@ -49,6 +49,14 @@ while IFS= read -r component; do
     done < <(find "$doc" \( -type f -o -type l \) -iregex '.*/\(copying\|licen[cs]e\|notice\)[^/]*' -print0)
   done
 done < "$root/licenses/bundled.txt"
+# The license texts in each component's source, and SOURCES.md: the written
+# offer of source with each component's derivation, upstream URL and hash.
+toolboxes_revision=$(git -C "$here" rev-parse HEAD 2>/dev/null || echo main)
+# tar and its decompressors come from this flake's nixpkgs: some sources are
+# .tar.lz or .tar.zst.
+nix --extra-experimental-features 'nix-command flakes' shell --inputs-from "$here/.." \
+  nixpkgs#gnutar nixpkgs#gzip nixpkgs#bzip2 nixpkgs#xz nixpkgs#zstd nixpkgs#lzip \
+  --command python3 "$here/collect-licenses" "$package" "$root" "$revision" "$toolboxes_revision"
 sed -e "s/@VERSION@/$version/g" -e "s/@REVISION@/$revision/g" "$here/README.tarball.md" > "$root/README.md"
 chmod -R u+w,go-w,a+rX "$root"
 export SOURCE_DATE_EPOCH
