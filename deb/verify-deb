@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Run as root in the fresh runtime image; installation resolves declared Depends.
+#   deb/verify-deb PACKAGE VERSION
+# When gufo-extension-sdk_<same version>_amd64.deb lies beside PACKAGE, it is
+# installed too and checked against the SDK's build identity.
 set -euo pipefail
 trap 'echo "Debian package verification failed at line $LINENO" >&2' ERR
 [[ $# == 2 ]] || { echo 'usage: deb/verify-deb PACKAGE VERSION' >&2; exit 2; }
 deb=$(realpath "$1")
 version=$2
+# shellcheck source=deb/suites
+. "$(dirname "$(realpath "$0")")/suites"
+suite_info "${GUFO_DEBIAN_SUITE:?run inside the runtime image}"
+debversion=$version-$suite_revision
 (cd "$(dirname "$deb")" && sha256sum --check "$(basename "$deb").sha256")
 [[ $(dpkg-deb -f "$deb" Package) == gufo ]]
-[[ $(dpkg-deb -f "$deb" Version) == "$version-1" ]]
+[[ $(dpkg-deb -f "$deb" Version) == "$debversion" ]]
 [[ $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
 apt-get update
 apt-get install -y --no-install-recommends "$deb"
@@ -44,6 +51,34 @@ if grep -q 'libxrt_coreutil' "$xrt_ldd"; then
     test -e "/usr/lib/gufo/xrt/lib/$lib.so.2"
   done
   test -s /usr/share/licenses/gufo/third-party/LICENSE.xrt
+fi
+# The extension SDK must find every recorded tool and dependency, and the
+# compilers must report the versions in its build identity: a different
+# compiler at the same path fails `gufo extension install` (gufo-org/gufo#2260).
+sdk_deb=$(dirname "$deb")/gufo-extension-sdk_${debversion}_amd64.deb
+sdk=/usr/lib/gufo/sdk
+if [[ -e $sdk_deb ]]; then
+  (cd "$(dirname "$sdk_deb")" && sha256sum --check "$(basename "$sdk_deb").sha256")
+  [[ $(dpkg-deb -f "$sdk_deb" Version) == "$debversion" ]]
+  apt-get install -y --no-install-recommends "$sdk_deb"
+  jq -r '.cmake, .make_program, .compilers[], .dependencies[]' "$sdk/sdk.json" |
+    while read -r path; do
+      test -e "$path" || { echo "SDK dependency missing: $path" >&2; exit 1; }
+    done
+  identity() { sed -n "s/^$1=//p" "$sdk/extension-build-id.txt"; }
+  cxx=$(identity CMAKE_CXX_COMPILER)
+  [[ $("$cxx" -dumpfullversion) == "$(identity CMAKE_CXX_COMPILER_VERSION)" ]] || {
+    echo "$cxx is $("$cxx" -dumpfullversion), the SDK was built with $(identity CMAKE_CXX_COMPILER_VERSION)" >&2
+    exit 1
+  }
+  for header in hipcub/hipcub.hpp rocprim/rocprim.hpp rocwmma/rocwmma.hpp; do
+    test -e "/usr/lib/gufo/rocm-headers/include/$header"
+  done
+  apt-get purge -y gufo-extension-sdk
+  test ! -e /usr/lib/gufo/rocm-headers
+elif [[ -e $sdk/sdk.json ]]; then
+  echo "gufo ships an extension SDK but $sdk_deb is missing" >&2
+  exit 1
 fi
 apt-get remove -y gufo
 test ! -e /usr/bin/gufo

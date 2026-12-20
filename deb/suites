@@ -1,0 +1,22 @@
+# Debian suites the release builds for. Sourced by the deb/ scripts:
+#   . deb/suites; suite_info SUITE
+# sets suite_revision (the Debian revision of every package built for SUITE)
+# and suite_gcc (the GCC major version that builds Gufo and its extensions).
+#
+# trixie keeps the plain "-1" revision its packages were first published
+# with. Every later suite appends its Debian version, so a newer suite's
+# package of the same release sorts higher and dist-upgrades replace it
+# (1.2.3-1 < 1.2.3-1deb14). No "+": GitHub renames release assets with it.
+#
+# The compiler is pinned by its versioned name (g++-14, not c++), so the
+# extension SDK records a path that keeps naming the same compiler when the
+# suite's default GCC moves on.
+suites=(trixie forky)
+
+suite_info() {
+  case $1 in
+    trixie) suite_revision=1 suite_gcc=14 ;;
+    forky) suite_revision=1deb14 suite_gcc=16 ;;
+    *) echo "unknown Debian suite: $1 (known: ${suites[*]})" >&2; return 2 ;;
+  esac
+}

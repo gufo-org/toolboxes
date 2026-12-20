@@ -6,6 +6,18 @@ set -euo pipefail
 }
 tag=$1
 version=${tag#v}
+# The builder image names its suite and compiler (deb/Dockerfile).
+# shellcheck source=deb/suites
+. "$(dirname "$(realpath "$0")")/suites"
+suite=${GUFO_DEBIAN_SUITE:?run inside the builder image}
+suite_info "$suite"
+[[ ${GUFO_GCC_VERSION:-} == "$suite_gcc" ]] || {
+  echo "builder has GCC ${GUFO_GCC_VERSION:-unset}, $suite needs $suite_gcc" >&2; exit 2;
+}
+debversion=$version-$suite_revision
+cc=/usr/bin/gcc-$suite_gcc
+cxx=/usr/bin/g++-$suite_gcc
+rocm_headers=/usr/lib/gufo/rocm-headers
 mkdir -p "$2"
 out=$(realpath "$2")
 work=$(mktemp -d)
@@ -32,7 +44,12 @@ if [[ -n ${CCACHE_DIR:-} ]] && command -v ccache >/dev/null; then
   launchers=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_HIP_COMPILER_LAUNCHER=ccache)
   ccache --zero-stats
 fi
+# Name the compilers by version: the extension SDK records these paths, and
+# /usr/bin/c++ follows the suite's default GCC (gufo-org/gufo#2260).
 cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
+  -DHIPCUB_INCLUDE_DIR="$rocm_headers/include" -DROCPRIM_INCLUDE_DIR="$rocm_headers/include" \
+  -DROCWMMA_INCLUDE_DIR="$rocm_headers/include" \
   -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_COMPILER=/opt/rocm/core-10.1/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 '-DCMAKE_HIP_ARCHITECTURES=gfx1150;gfx1151' -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
@@ -83,7 +100,7 @@ for runtime in amdrocm-runtime10.1 amdrocm-blas10.1-gfx1150 amdrocm-blas10.1-gfx
 done
 cat > package/DEBIAN/control <<CONTROL
 Package: gufo
-Version: $version-1
+Version: $debversion
 Architecture: amd64
 Maintainer: Gufo Maintainers <maintainers@gufo.dev>
 Section: utils
@@ -97,6 +114,64 @@ Description: RDNA 3.5 inference engine
 CONTROL
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git -C source show -s --format=%ct HEAD)
-name="gufo_${version}-1_amd64.deb"
+name="gufo_${debversion}_amd64.deb"
 dpkg-deb --root-owner-group --build package "$out/$name"
 (cd "$out" && sha256sum "$name" > "$name.sha256")
+
+# gufo-extension-sdk: what `gufo extension install` builds modules with. It
+# ships the header-only ROCm libraries Gufo was built against and depends on
+# the packages owning every tool and dependency the SDK records in sdk.json,
+# so the toolchain matches the build identity. Releases without an SDK skip it.
+sdk_json=package/usr/lib/gufo/sdk/sdk.json
+if [[ -f $sdk_json ]]; then
+  mapfile -t sdk_paths < <(python3 -c '
+import json, sys
+sdk = json.load(open(sys.argv[1]))
+for path in [sdk["cmake"], sdk["make_program"], *sdk["compilers"].values(), *sdk["dependencies"]]:
+    print(path)' "$sdk_json")
+  owners=()
+  for path in "${sdk_paths[@]}"; do
+    [[ -n $path && $path != "$rocm_headers"/* && $path != /usr/lib/gufo/* ]] || continue
+    if [[ -d $path ]]; then
+      # Include roots belong to many packages; their headers are covered by
+      # the packages of the other entries. CMake package directories are
+      # owned through their files.
+      [[ $path == */include ]] && continue
+      mapfile -t files < <(find "$path" -maxdepth 1 -type f)
+    else
+      files=("$path")
+    fi
+    [[ ${#files[@]} -gt 0 ]] || { echo "SDK dependency $path has no files" >&2; exit 1; }
+    for file in "${files[@]}"; do
+      found=$(dpkg-query -S "$file" 2>/dev/null) || { echo "no package owns SDK dependency $file" >&2; exit 1; }
+      found=${found%%: /*}
+      IFS=', ' read -r -a parts <<< "$found"
+      owners+=("${parts[@]%%:*}")
+    done
+  done
+  sdk_depends="gufo (= $debversion), git"
+  for owner in $(printf '%s\n' "${owners[@]}" | sort -u); do
+    sdk_depends+=", $owner (>= $(dpkg-query -W -f='${Version}' "$owner"))"
+  done
+  mkdir -p sdk/DEBIAN "sdk$rocm_headers" sdk/usr/share/doc/gufo-extension-sdk
+  cp -a "$rocm_headers/include" "$rocm_headers/licenses" "sdk$rocm_headers/"
+  cat "$rocm_headers"/licenses/LICENSE.* > sdk/usr/share/doc/gufo-extension-sdk/copyright
+  cat > sdk/DEBIAN/control <<CONTROL
+Package: gufo-extension-sdk
+Version: $debversion
+Architecture: amd64
+Maintainer: Gufo Maintainers <maintainers@gufo.dev>
+Section: devel
+Priority: optional
+Homepage: https://github.com/gufo-org/gufo
+Depends: $sdk_depends
+Installed-Size: $(du -sk sdk/usr | cut -f1)
+Description: toolchain for building Gufo extensions
+ Installs the compilers, ROCm development files and header-only ROCm
+ libraries that this gufo package was built with, so that
+ \`gufo extension install\` can build extension modules.
+CONTROL
+  sdk_name="gufo-extension-sdk_${debversion}_amd64.deb"
+  dpkg-deb --root-owner-group --build sdk "$out/$sdk_name"
+  (cd "$out" && sha256sum "$sdk_name" > "$sdk_name.sha256")
+fi
