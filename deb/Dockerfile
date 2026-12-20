@@ -1,5 +1,10 @@
-# Native Debian build using AMD's ROCm 10.1 packages.
-FROM debian:trixie AS base
+# Native Debian build using AMD's ROCm 10.1 packages. DEBIAN_SUITE and
+# GCC_VERSION come from deb/suites. AMD publishes ROCm 10.1 for Debian 13
+# only, so every suite installs the debian13 packages.
+ARG DEBIAN_SUITE=trixie
+FROM debian:${DEBIAN_SUITE} AS base
+ARG DEBIAN_SUITE
+ENV GUFO_DEBIAN_SUITE=${DEBIAN_SUITE}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
     && install -d /etc/apt/keyrings \
     && curl -fsSL https://stable.repo.amd.com/rocm/gpg/packages.gpg | gpg --dearmor -o /etc/apt/keyrings/amdrocm.gpg \
@@ -37,6 +42,7 @@ RUN cd /src/xdna-driver/xrt/build && ./build.sh -npu -opt -noctest \
     && test -e /opt/xilinx/xrt/lib/libxrt_driver_xdna.so.2
 
 FROM xrt AS builder
+ARG GCC_VERSION=14
 # The release workflow derives DEPS_EPOCH from AMD's and Debian's InRelease
 # files, so a repository update rebuilds this stage (not XRT) from the current
 # packages instead of reusing cached apt layers. The upgrade refreshes packages
@@ -45,14 +51,18 @@ ARG DEPS_EPOCH=unset
 RUN echo "dependency epoch: $DEPS_EPOCH" \
     && apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-    build-essential dpkg-dev cmake ninja-build ccache pkg-config python3 git binutils \
+    build-essential gcc-${GCC_VERSION} g++-${GCC_VERSION} dpkg-dev cmake ninja-build ccache pkg-config python3 git binutils \
     libicu-dev libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev libwebp-dev \
     libsndfile1-dev libsoxr-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
     amdrocm-runtime-dev10.1 amdrocm-blas-dev10.1 amdrocm-blas10.1-gfx1150 amdrocm-blas10.1-gfx1151 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && test -x /usr/bin/g++-${GCC_VERSION}
+ENV GUFO_GCC_VERSION=${GCC_VERSION}
 ENV PATH="/opt/rocm/core-10.1/bin:/opt/rocm/core-10.1/lib/llvm/bin:${PATH}"
 # AMD's Debian SDK omits these header-only libraries. Use the same 10.1
-# source release as the existing Nix toolchain and install generated headers.
+# source release as the existing Nix toolchain and install generated headers
+# under /usr/lib/gufo/rocm-headers, where the gufo-extension-sdk package ships
+# them: the extension SDK records the path Gufo was built against.
 RUN git init /tmp/rocm-cmake \
     && git -C /tmp/rocm-cmake remote add origin https://github.com/ROCm/rocm-cmake.git \
     && git -C /tmp/rocm-cmake fetch --depth 1 origin 9d46892034841b33d7331f3412aca2a7f3560331 \
@@ -66,13 +76,19 @@ RUN git init /tmp/rocm-cmake \
     && git -C /tmp/rocm-libraries checkout FETCH_HEAD \
     && for library in rocprim hipcub rocwmma; do \
          cmake -S "/tmp/rocm-libraries/projects/$library" -B "/tmp/build-$library" -G Ninja \
-           -DCMAKE_INSTALL_PREFIX=/opt/rocm/core-10.1 -DCMAKE_PREFIX_PATH=/opt/rocm/core-10.1 \
+           -DCMAKE_INSTALL_PREFIX=/usr/lib/gufo/rocm-headers '-DCMAKE_PREFIX_PATH=/usr/lib/gufo/rocm-headers;/opt/rocm/core-10.1' \
            -DCMAKE_CXX_COMPILER=/opt/rocm/core-10.1/lib/llvm/bin/clang++ \
            -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm/core-10.1 \
            -DROCM_ROOT=/opt/rocm/core-10.1 -DROCM_PATH=/opt/rocm/core-10.1 \
            -DBUILD_TEST=OFF -DBUILD_BENCHMARK=OFF -DROCWMMA_BUILD_TESTS=OFF -DROCWMMA_BUILD_SAMPLES=OFF \
-         && cmake --install "/tmp/build-$library" || exit 1; \
+         && cmake --install "/tmp/build-$library" \
+         && license=$(ls /tmp/rocm-libraries/projects/$library/LICENSE.*) \
+         && install -D -m 644 "$license" "/usr/lib/gufo/rocm-headers/licenses/LICENSE.$library" \
+         || exit 1; \
        done \
+    && test -e /usr/lib/gufo/rocm-headers/include/hipcub/hipcub.hpp \
+    && test -e /usr/lib/gufo/rocm-headers/include/rocprim/rocprim.hpp \
+    && test -e /usr/lib/gufo/rocm-headers/include/rocwmma/rocwmma.hpp \
     && rm -rf /tmp/rocm-cmake /tmp/cmake-build /tmp/rocm-libraries /tmp/build-*
 # Install rustup without a default toolchain. The release's rust-toolchain.toml
 # selects the compiler when build-deb enters the checked-out source directory.
@@ -84,6 +100,6 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup-in
 WORKDIR /work
 
 FROM base AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends binutils \
+RUN apt-get update && apt-get install -y --no-install-recommends binutils jq \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /work

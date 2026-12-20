@@ -1,68 +1,91 @@
 #!/usr/bin/env bash
-# Add a published release's Debian package to apt.gufo.blog and wait for it.
-#   deb/publish-apt vX.Y.Z
-# GH_TOKEN must be able to read gufo-org/gufo and send repository dispatches to
-# gufo-org/apt (Contents write). The release must be public: draft assets
-# can't be downloaded, so a draft is skipped with a notice. A version already
-# in the repository with the same SHA-256 is not sent again; one with a
-# different SHA-256 fails, because clients hold the published hash.
+# Add a published release's Debian packages to apt.gufo.blog and wait for them.
+#   deb/publish-apt vX.Y.Z [SUITE]
+# SUITE is a Debian codename from deb/suites (default trixie). The release's
+# gufo package for SUITE is added, then its gufo-extension-sdk package when
+# the release has one. GH_TOKEN must be able to read gufo-org/gufo and send
+# repository dispatches to gufo-org/apt (Contents write). The release must be
+# public: draft assets can't be downloaded, so a draft is skipped with a
+# notice. A version already in the repository with the same SHA-256 is not
+# sent again; one with a different SHA-256 fails, because clients hold the
+# published hash.
 set -euo pipefail
-[[ $# == 1 && $1 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-  echo 'usage: deb/publish-apt vX.Y.Z' >&2; exit 2;
+[[ ($# == 1 || $# == 2) && $1 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+  echo 'usage: deb/publish-apt vX.Y.Z [SUITE]' >&2; exit 2;
 }
 tag=$1
 version=${tag#v}
-name="gufo_${version}-1_amd64.deb"
+suite=${2:-trixie}
+# shellcheck source=deb/suites
+. "$(dirname "$(realpath "$0")")/suites"
+suite_info "$suite"
+debversion=$version-$suite_revision
 apt_url=${APT_URL:-https://apt.gufo.blog}
 wait_seconds=${APT_WAIT_SECONDS:-1800}
 interval=${APT_POLL_SECONDS:-20}
 
-# Print the SHA-256 of gufo VERSION in the published index, if present.
+# Print the SHA-256 of PACKAGE at debversion in the suite's index, if present.
 published_sha() {
-  curl -fsSL "$apt_url/dists/trixie/main/binary-amd64/Packages?ts=$(date +%s)" |
-    awk -v want="$1" 'BEGIN { RS = ""; FS = "\n" }
+  curl -fsSL "$apt_url/dists/$suite/main/binary-amd64/Packages?ts=$(date +%s)" |
+    awk -v pkg="$1" -v want="$debversion" 'BEGIN { RS = ""; FS = "\n" }
       { p = v = s = ""
         for (i = 1; i <= NF; i++) {
           if ($i ~ /^Package: /) p = substr($i, 10)
           else if ($i ~ /^Version: /) v = substr($i, 10)
           else if ($i ~ /^SHA256: /) s = substr($i, 9)
         }
-        if (p == "gufo" && v == want) print s }'
+        if (p == pkg && v == want) print s }'
+}
+
+# Dispatch PACKAGE's release asset with SHA and wait until the index serves it.
+publish() {
+  local package=$1 sha=$2 name="${1}_${debversion}_amd64.deb" existing
+  # A suite that doesn't exist yet has no index: treat it as empty.
+  existing=$(published_sha "$package" || true)
+  if [[ $existing == "$sha" ]]; then
+    echo "$name is already in the APT repository."
+    return 0
+  elif [[ -n $existing ]]; then
+    echo "The APT repository already has $package $debversion with SHA-256 $existing, not $sha." >&2
+    echo "Published versions are immutable; release a new package revision instead." >&2
+    return 1
+  fi
+
+  gh api repos/gufo-org/apt/dispatches -f event_type=add-package \
+    -f "client_payload[url]=https://github.com/gufo-org/gufo/releases/download/$tag/$name" \
+    -f "client_payload[sha256]=$sha" -f "client_payload[suite]=$suite" >/dev/null
+  echo "Requested $name; waiting for $apt_url to serve it."
+
+  local deadline=$((SECONDS + wait_seconds))
+  while (( SECONDS < deadline )); do
+    existing=$(published_sha "$package" || true)
+    if [[ $existing == "$sha" ]]; then
+      echo "$name is published in the APT repository."
+      return 0
+    elif [[ -n $existing ]]; then
+      echo "The APT repository serves $package $debversion with SHA-256 $existing, not $sha." >&2
+      return 1
+    fi
+    sleep "$interval"
+  done
+  echo "Timed out waiting for $name; check the Publish APT repository workflow in gufo-org/apt." >&2
+  return 1
 }
 
 if [[ $(gh release view "$tag" --repo gufo-org/gufo --json isDraft --jq .isDraft) == true ]]; then
-  echo "::notice::Release $tag is a draft; publish it, then rerun to add $name to the APT repository."
+  echo "::notice::Release $tag is a draft; publish it, then rerun to add its $suite packages to the APT repository."
   exit 0
 fi
-sha=$(gh release download "$tag" --repo gufo-org/gufo --pattern "$name.sha256" --output - | awk '{print $1}')
-[[ $sha =~ ^[0-9a-f]{64}$ ]] || { echo "No SHA-256 for $name on $tag" >&2; exit 1; }
-
-existing=$(published_sha "$version-1")
-if [[ $existing == "$sha" ]]; then
-  echo "$name is already in the APT repository."
-  exit 0
-elif [[ -n $existing ]]; then
-  echo "The APT repository already has gufo $version-1 with SHA-256 $existing, not $sha." >&2
-  echo "Published versions are immutable; release a new package revision instead." >&2
-  exit 1
-fi
-
-gh api repos/gufo-org/apt/dispatches -f event_type=add-package \
-  -f "client_payload[url]=https://github.com/gufo-org/gufo/releases/download/$tag/$name" \
-  -f "client_payload[sha256]=$sha" -f 'client_payload[suite]=trixie' >/dev/null
-echo "Requested $name; waiting for $apt_url to serve it."
-
-deadline=$((SECONDS + wait_seconds))
-while (( SECONDS < deadline )); do
-  existing=$(published_sha "$version-1" || true)
-  if [[ $existing == "$sha" ]]; then
-    echo "$name is published in the APT repository."
-    exit 0
-  elif [[ -n $existing ]]; then
-    echo "The APT repository serves gufo $version-1 with SHA-256 $existing, not $sha." >&2
+assets=$(gh release view "$tag" --repo gufo-org/gufo --json assets --jq '.assets[].name')
+# gufo first: gufo-extension-sdk depends on that exact version.
+for package in gufo gufo-extension-sdk; do
+  name="${package}_${debversion}_amd64.deb"
+  if ! grep -qxF "$name.sha256" <<< "$assets"; then
+    [[ $package == gufo ]] || continue
+    echo "No $name.sha256 on $tag" >&2
     exit 1
   fi
-  sleep "$interval"
+  sha=$(gh release download "$tag" --repo gufo-org/gufo --pattern "$name.sha256" --output - | awk '{print $1}')
+  [[ $sha =~ ^[0-9a-f]{64}$ ]] || { echo "No SHA-256 for $name on $tag" >&2; exit 1; }
+  publish "$package" "$sha"
 done
-echo "Timed out waiting for $name; check the Publish APT repository workflow in gufo-org/apt." >&2
-exit 1

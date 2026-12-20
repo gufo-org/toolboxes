@@ -198,33 +198,42 @@ if [ -e "$CAPTURE" ] && [ "$count" -ge 1 ]; then jq -r "$4" "$RUNS"; else echo '
 class AptPublishTests(unittest.TestCase):
     SHA = 'a' * 64
 
-    def run_publish(self, draft='false', published='', after_dispatch=None):
+    def run_publish(self, draft='false', published='', after_dispatch=None, suite=None,
+                    assets='gufo_1.2.3-1_amd64.deb.sha256'):
+        revision = {'forky': '1deb14'}.get(suite, '1')
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             (folder / 'gh').write_text('''#!/bin/sh
-case "$1 $2" in
-  "release view") echo "$IS_DRAFT" ;;
-  "release download") echo "$SHA  gufo_1.2.3-1_amd64.deb" ;;
+case "$1 $2 $7" in
+  "release view isDraft") echo "$IS_DRAFT" ;;
+  "release view assets") printf '%s\\n' $ASSETS ;;
+  "release download"*) echo "$SHA  asset.deb" ;;
   "api "*) printf '%s\\n' "$*" >> "$CAPTURE"; touch "$DISPATCHED" ;;
 esac
 ''')
+            # Publishing serves each dispatched package: the dispatch log
+            # names the asset, and the index then lists it with $AFTER.
             (folder / 'curl').write_text('''#!/bin/sh
-sha=$PUBLISHED
-if [ -e "$DISPATCHED" ]; then sha=$AFTER; fi
+printf '%s\\n' "$*" >> "$CAPTURE.curl"
 printf 'Package: gufo\\nVersion: 1.2.2-1\\nSHA256: %s\\n\\n' "$(printf b%.0s $(seq 64))"
-if [ -n "$sha" ]; then printf 'Package: gufo\\nVersion: 1.2.3-1\\nSHA256: %s\\n' "$sha"; fi
+for package in gufo gufo-extension-sdk; do
+  sha=$PUBLISHED
+  if [ -e "$DISPATCHED" ] && grep -q "/${package}_" "$CAPTURE"; then sha=$AFTER; fi
+  if [ -n "$sha" ]; then printf 'Package: %s\\nVersion: 1.2.3-%s\\nSHA256: %s\\n\\n' "$package" "$REVISION" "$sha"; fi
+done
 ''')
             for tool in ('gh', 'curl'):
                 (folder / tool).chmod(0o755)
             capture = folder / 'commands'
             env = dict(os.environ, PATH=f'{folder}:{os.environ["PATH"]}', IS_DRAFT=draft,
-                       SHA=self.SHA, PUBLISHED=published,
+                       SHA=self.SHA, PUBLISHED=published, ASSETS=assets, REVISION=revision,
                        AFTER=self.SHA if after_dispatch is None else after_dispatch,
                        CAPTURE=str(capture), DISPATCHED=str(folder / 'dispatched'),
                        APT_WAIT_SECONDS='3', APT_POLL_SECONDS='0')
-            result = subprocess.run([str(ROOT / 'deb/publish-apt'), 'v1.2.3'], env=env,
-                                    capture_output=True, text=True)
+            argv = [str(ROOT / 'deb/publish-apt'), 'v1.2.3', *([suite] if suite else [])]
+            result = subprocess.run(argv, env=env, capture_output=True, text=True)
             calls = capture.read_text().splitlines() if capture.exists() else []
+            self.index_urls = (folder / 'commands.curl').read_text() if (folder / 'commands.curl').exists() else ''
             return result, calls
 
     def test_new_version_is_dispatched_and_awaited(self):
@@ -235,6 +244,33 @@ if [ -n "$sha" ]; then printf 'Package: gufo\\nVersion: 1.2.3-1\\nSHA256: %s\\n'
         self.assertIn('client_payload[url]=https://github.com/gufo-org/gufo/releases/download/'
                       'v1.2.3/gufo_1.2.3-1_amd64.deb', calls[0])
         self.assertIn(f'client_payload[sha256]={self.SHA}', calls[0])
+        self.assertIn('client_payload[suite]=trixie', calls[0])
+
+    def test_extension_sdk_is_published_after_gufo(self):
+        result, calls = self.run_publish(
+            assets='gufo_1.2.3-1_amd64.deb.sha256 gufo-extension-sdk_1.2.3-1_amd64.deb.sha256')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertIn('v1.2.3/gufo_1.2.3-1_amd64.deb', calls[0])
+        self.assertIn('v1.2.3/gufo-extension-sdk_1.2.3-1_amd64.deb', calls[1])
+
+    def test_forky_uses_its_revision_and_index(self):
+        result, calls = self.run_publish(suite='forky', assets='gufo_1.2.3-1deb14_amd64.deb.sha256')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('v1.2.3/gufo_1.2.3-1deb14_amd64.deb', calls[0])
+        self.assertIn('client_payload[suite]=forky', calls[0])
+        self.assertIn('/dists/forky/main/binary-amd64/Packages', self.index_urls)
+
+    def test_missing_gufo_package_fails(self):
+        result, calls = self.run_publish(assets='other.deb.sha256')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+    def test_unknown_suite_fails(self):
+        result, calls = self.run_publish(suite='bookworm')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
 
     def test_draft_release_is_skipped(self):
         result, calls = self.run_publish(draft='true')
