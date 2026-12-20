@@ -246,12 +246,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Any unreadable file falls back: set -e doesn't apply in an if.
           if epoch=$(for url in \
                 https://stable.repo.amd.com/rocm/core/packages/debian13/dists/stable/InRelease \
                 "https://deb.debian.org/debian/dists/$SUITE/InRelease" \
                 "https://deb.debian.org/debian/dists/$SUITE-updates/InRelease" \
                 "https://security.debian.org/debian-security/dists/$SUITE-security/InRelease"; do
-                curl -fsSL --retry 3 --max-time 60 "$url"
+                curl -fsSL --retry 3 --max-time 60 "$url" || exit 1
               done | sha256sum | cut -c1-16); then
             echo "epoch=repos-$epoch" >> "$GITHUB_OUTPUT"
           else

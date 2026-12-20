@@ -124,11 +124,13 @@ dpkg-deb --root-owner-group --build package "$out/$name"
 # so the toolchain matches the build identity. Releases without an SDK skip it.
 sdk_json=package/usr/lib/gufo/sdk/sdk.json
 if [[ -f $sdk_json ]]; then
-  mapfile -t sdk_paths < <(python3 -c '
+  # Captured first: a process substitution's failure wouldn't stop the script.
+  sdk_list=$(python3 -c '
 import json, sys
 sdk = json.load(open(sys.argv[1]))
 for path in [sdk["cmake"], sdk["make_program"], *sdk["compilers"].values(), *sdk["dependencies"]]:
     print(path)' "$sdk_json")
+  mapfile -t sdk_paths <<< "$sdk_list"
   owners=()
   for path in "${sdk_paths[@]}"; do
     [[ -n $path && $path != "$rocm_headers"/* && $path != /usr/lib/gufo/* ]] || continue
@@ -137,7 +139,7 @@ for path in [sdk["cmake"], sdk["make_program"], *sdk["compilers"].values(), *sdk
       # the packages of the other entries. CMake package directories are
       # owned through their files.
       [[ $path == */include ]] && continue
-      mapfile -t files < <(find "$path" -maxdepth 1 -type f)
+      mapfile -t files < <(find "$path" -maxdepth 1 \( -type f -o -type l \))
     else
       files=("$path")
     fi
@@ -150,8 +152,14 @@ for path in [sdk["cmake"], sdk["make_program"], *sdk["compilers"].values(), *sdk
     done
   done
   sdk_depends="gufo (= $debversion), git"
+  # The build identity holds the compiler's full version: cap the suite's
+  # versioned GCC packages below its next upstream release, so apt keeps the
+  # SDK uninstallable rather than pairing it with a compiler it doesn't match.
+  gcc_full=$("$cxx" -dumpfullversion)
+  gcc_next=${gcc_full%.*}.$(( ${gcc_full##*.} + 1 ))~
   for owner in $(printf '%s\n' "${owners[@]}" | sort -u); do
     sdk_depends+=", $owner (>= $(dpkg-query -W -f='${Version}' "$owner"))"
+    if [[ $owner =~ -$suite_gcc(-dev)?$ ]]; then sdk_depends+=", $owner (<< $gcc_next)"; fi
   done
   mkdir -p sdk/DEBIAN "sdk$rocm_headers" sdk/usr/share/doc/gufo-extension-sdk
   cp -a "$rocm_headers/include" "$rocm_headers/licenses" "sdk$rocm_headers/"

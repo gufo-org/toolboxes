@@ -20,7 +20,9 @@ suite's libraries (ICU, libstdc++) and record that suite's compiler. A later
 suite's revision sorts above the earlier one's, so a dist-upgrade replaces the
 package. AMD publishes ROCm 10.1 for Debian 13 only; every suite installs
 those packages. forky is Debian testing: its build may fail when testing
-moves, and the release workflow ignores a forky failure.
+moves, and the release workflow ignores a forky failure. The release is then
+published without forky packages, and they can't be added once it is
+immutable: forky users stay on the previous version until the next release.
 The packages target amd64 and AMD Strix Halo (gfx1151) or Strix Point (gfx1150).
 It contains the executable, upstream-installed runtime data, and licenses.
 It starts no service, downloads no models, and requires no Nix installation.
@@ -54,9 +56,11 @@ owning each tool and dependency the SDK records in `sdk.json`, at least at the
 builder's version. `verify-deb` installs it and checks that every recorded path
 exists and that the C++ compiler reports the recorded version.
 
-The identity holds the compiler's full version: a GCC point release in the
-suite (likely in forky, rare in trixie) makes extensions fail to configure
-until the next Gufo package is built with it.
+The identity holds the compiler's full version, so `gufo-extension-sdk`
+caps the suite's versioned GCC packages below the next upstream release
+(`g++-16 (<< 16.2.1~)`). After a GCC point release in the suite (likely in
+forky, rare in trixie) the SDK can't be installed together with the new
+compiler until the next Gufo package is built with it.
 
 ## APT repository
 
