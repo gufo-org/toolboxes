@@ -93,6 +93,9 @@ as_builder env "${ccache_env[@]}" MAKEFLAGS="-j${JOBS:-2}" CMAKE_BUILD_PARALLEL_
 echo "makepkg took $(( SECONDS - start )) s"
 if [[ -n "${CCACHE_DIR:-}" ]]; then
   as_builder env "${ccache_env[@]}" ccache --show-stats
+  # Show that HIP compiled through the device-keyed launcher, not plain ccache.
+  launched=$(grep -rl --include='*.ninja' --include='build.make' -F hip_ccache_device.py "$work/src/build" | wc -l || true)
+  echo "Build files compiling HIP through hip_ccache_device.py: $launched"
 fi
 
 package=$(as_builder makepkg --packagelist | head -n 1)
