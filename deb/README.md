@@ -39,6 +39,13 @@ three XRT libraries in `/usr/lib/gufo/xrt/lib`, so it needs no XRT package and
 never conflicts with one in `/opt/xilinx/xrt`. Releases with Gufo's NPU module
 link XRT only from `/usr/lib/gufo/libgufo_npu_xrt.so`, loaded on first NPU use. The NPU itself needs only the
 kernel's `amdxdna` driver.
+The NPU designs (`/usr/share/gufo/npu`) need IRON and the AIE toolchain,
+which the builder does not have: the release workflow builds the release tag's
+Nix `release.npuDesigns` output (served by Cachix until a design changes) and
+passes it as `build-deb`'s third argument. `build-deb` configures with
+`GUFO_NPU_DESIGNS_REQUIRED=ON`, so a release that supports prebuilt designs
+fails to build without them, and removes the Nix RUNPATH from the dispatch
+libraries; `verify-deb` checks every file in the design manifest.
 The builder also provides rustup; `build-deb` installs the Rust toolchain and
 components selected by the release's `rust-toolchain.toml` before configuring
 CMake. Releases without that file skip the Rust toolchain download.

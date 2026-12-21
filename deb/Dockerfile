@@ -51,7 +51,7 @@ ARG DEPS_EPOCH=unset
 RUN echo "dependency epoch: $DEPS_EPOCH" \
     && apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-    build-essential gcc-${GCC_VERSION} g++-${GCC_VERSION} dpkg-dev cmake ninja-build ccache pkg-config python3 git binutils \
+    build-essential gcc-${GCC_VERSION} g++-${GCC_VERSION} dpkg-dev cmake ninja-build ccache pkg-config python3 git binutils patchelf \
     libicu-dev libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev libwebp-dev \
     libsndfile1-dev libsoxr-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev \
     amdrocm-runtime-dev10.1 amdrocm-blas-dev10.1 amdrocm-blas10.1-gfx1150 amdrocm-blas10.1-gfx1151 \
