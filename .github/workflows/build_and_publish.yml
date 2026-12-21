@@ -94,4 +94,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_REVISION: ${{ github.sha }}
           TARGET: ${{ matrix.target }}
-        run: tools/publish-edge
+        run: nix shell --inputs-from . nixpkgs#skopeo -c tools/publish-edge

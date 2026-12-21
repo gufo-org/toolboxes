@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Usage: push-image <source> <image:tag> [<image:tag>...]
+#
+# Pushes <source> (a skopeo reference such as docker-archive:result or
+# docker://ghcr.io/...) to the first tag with gzip-compressed layers, then
+# points every other tag at that same manifest. docker push sends the layers
+# of a docker-archive loaded into Docker's containerd store uncompressed, so
+# every pull downloaded the whole uncompressed image.
+#
+# gzip, not zstd: every Docker, Podman, containerd and CRI-O that pulls OCI
+# images reads gzip layers; zstd layers need Docker 23, containerd 1.5 or
+# Podman 3.1 and fail on older clients and pull-through mirrors.
+#
+# Each tag's manifest is read back from the registry afterwards: the push
+# fails unless every layer is gzip and all tags name one manifest.
+set -euo pipefail
+source_ref=$1
+shift
+first=$1
+
+# A release rerun starts from its pushed exact tag, which stays untouched.
+if [[ "$source_ref" != "docker://${first}" ]]; then
+  skopeo copy --retry-times 3 --dest-compress-format gzip "$source_ref" "docker://${first}"
+fi
+for tag in "$@"; do
+  if [[ "$tag" != "$first" ]]; then
+    skopeo copy --retry-times 3 "docker://${first}" "docker://${tag}"
+  fi
+done
+
+expected=""
+for tag in "$@"; do
+  manifest=$(skopeo inspect --retry-times 3 --raw "docker://${tag}")
+  digest=$(printf '%s' "$manifest" | sha256sum | cut -d' ' -f1)
+  uncompressed=$(printf '%s' "$manifest" | jq -r '
+    .layers[] | select(.mediaType != "application/vnd.docker.image.rootfs.diff.tar.gzip"
+      and .mediaType != "application/vnd.oci.image.layer.v1.tar+gzip") | .mediaType')
+  if [[ -n "$uncompressed" ]]; then
+    echo "::error::${tag} has layers that are not gzip-compressed:" >&2
+    printf '%s\n' "$uncompressed" | sort | uniq -c >&2
+    exit 1
+  fi
+  if [[ -z "$expected" ]]; then
+    expected=$digest
+  elif [[ "$digest" != "$expected" ]]; then
+    echo "::error::${tag} names manifest sha256:${digest}, not sha256:${expected}" >&2
+    exit 1
+  fi
+  layers=$(printf '%s' "$manifest" | jq '.layers | length')
+  bytes=$(printf '%s' "$manifest" | jq '[.layers[].size] | add')
+  echo "Pushed ${tag}: sha256:${digest}, ${layers} gzip layers, ${bytes} bytes"
+done

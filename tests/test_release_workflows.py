@@ -130,8 +130,17 @@ case "$1" in
   run) exit "$RUN_STATUS" ;;
 esac
 ''')
+                skopeo = folder / 'skopeo'
+                skopeo.write_text(f'''#!/bin/sh
+case "$1" in
+  copy) printf 'copy %s\\n' "$*" >> "$CAPTURE" ;;
+  inspect) cat {folder / 'manifest.json'} ;;
+esac
+''')
+                (folder / 'manifest.json').write_text(json.dumps({'layers': [{'mediaType': GZIP, 'size': 1}]}))
                 gh.chmod(0o755)
                 docker.chmod(0o755)
+                skopeo.chmod(0o755)
                 env = dict(os.environ, PATH=f'{folder}:{os.environ["PATH"]}',
                            CURRENT_HEAD=head, LABEL=label, RUN_STATUS=run_status,
                            CAPTURE=str(folder / 'commands'), IMAGE_PREFIX='ghcr.io/gufo-org/toolboxes',
@@ -139,9 +148,74 @@ esac
                            GITHUB_REPOSITORY='gufo-org/toolboxes', GITHUB_STEP_SUMMARY=str(folder / 'summary'))
                 result = subprocess.run([str(ROOT / 'tools/publish-edge')], env=env, cwd=folder,
                                         capture_output=True, text=True)
-                pushes = [line for line in (folder / 'commands').read_text().splitlines() if line.startswith('push ')]
-                self.assertEqual(pushes, ['push ghcr.io/gufo-org/toolboxes/gufo-runtime:edge'] if publish else [])
+                commands = (folder / 'commands').read_text().splitlines()
+                self.assertFalse([line for line in commands if line.startswith('push ')])
+                pushes = [line for line in commands if line.startswith('copy ')]
+                self.assertEqual(pushes, ['copy copy --retry-times 3 --dest-compress-format gzip '
+                                          'docker-archive:result-gufo-runtime '
+                                          'docker://ghcr.io/gufo-org/toolboxes/gufo-runtime:edge'] if publish else [])
                 self.assertEqual(result.returncode == 0, label == 'gufo-rev' and run_status == '0')
+
+
+GZIP = 'application/vnd.docker.image.rootfs.diff.tar.gzip'
+
+
+class PushImageTests(unittest.TestCase):
+    def push(self, source, tags, manifests):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for tag, manifest in manifests.items():
+                (folder / tag.replace('/', '_')).write_text(json.dumps(manifest))
+            (folder / 'skopeo').write_text('''#!/bin/sh
+case "$1" in
+  copy) printf '%s\\n' "$*" >> "$CAPTURE" ;;
+  inspect) for last; do :; done; tag=${last#docker://}; cat "$MANIFESTS/$(printf '%s' "$tag" | tr / _)" ;;
+esac
+''')
+            (folder / 'skopeo').chmod(0o755)
+            env = dict(os.environ, PATH=f'{folder}:{os.environ["PATH"]}', CAPTURE=str(folder / 'copies'),
+                       MANIFESTS=str(folder))
+            result = subprocess.run([str(ROOT / 'tools/push-image'), source, *tags], env=env,
+                                    capture_output=True, text=True)
+            copies = (folder / 'copies').read_text().splitlines() if (folder / 'copies').exists() else []
+            return result, copies
+
+    def manifest(self, *media_types):
+        return {'layers': [{'mediaType': media_type, 'size': 10} for media_type in media_types]}
+
+    def test_pushes_gzip_once_and_copies_the_other_tags(self):
+        good = self.manifest(GZIP, 'application/vnd.oci.image.layer.v1.tar+gzip')
+        tags = ['r/i:1.2.3', 'r/i:1.2', 'r/i:latest']
+        result, copies = self.push('docker-archive:result', tags, dict.fromkeys(tags, good))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(copies, [
+            'copy --retry-times 3 --dest-compress-format gzip docker-archive:result docker://r/i:1.2.3',
+            'copy --retry-times 3 docker://r/i:1.2.3 docker://r/i:1.2',
+            'copy --retry-times 3 docker://r/i:1.2.3 docker://r/i:latest',
+        ])
+
+    def test_rerun_keeps_the_exact_tag(self):
+        good = self.manifest(GZIP)
+        tags = ['r/i:1.2.3', 'r/i:latest']
+        result, copies = self.push('docker://r/i:1.2.3', tags, dict.fromkeys(tags, good))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(copies, ['copy --retry-times 3 docker://r/i:1.2.3 docker://r/i:latest'])
+
+    def test_rejects_uncompressed_layers(self):
+        for media_type in ('application/vnd.docker.image.rootfs.diff.tar',
+                           'application/vnd.oci.image.layer.v1.tar',
+                           'application/vnd.oci.image.layer.v1.tar+zstd'):
+            with self.subTest(media_type=media_type):
+                result, _ = self.push('docker-archive:result', ['r/i:edge'],
+                                      {'r/i:edge': self.manifest(GZIP, media_type)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('not gzip-compressed', result.stderr)
+
+    def test_rejects_tags_naming_different_manifests(self):
+        result, _ = self.push('docker-archive:result', ['r/i:1.2.3', 'r/i:latest'],
+                              {'r/i:1.2.3': self.manifest(GZIP), 'r/i:latest': self.manifest(GZIP, GZIP)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('names manifest', result.stderr)
 
 
 class WindowsRequestTests(unittest.TestCase):

@@ -17,7 +17,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Check shell syntax
         run: |
-          for script in tools/merge-dependency-pr tools/publish-edge tools/request-windows-release deb/build-deb deb/verify-deb deb/publish-apt deb/verify-apt deb/suites \
+          for script in tools/merge-dependency-pr tools/publish-edge tools/push-image tools/request-windows-release deb/build-deb deb/verify-deb deb/publish-apt deb/verify-apt deb/suites \
             aur/build-aur aur/propose-codeberg linux/build-tarball linux/verify-tarball; do
             bash -n "$script"
           done
