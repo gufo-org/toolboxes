@@ -311,14 +311,34 @@ jobs:
           restore-keys: |
             gufo-deb-ccache-v1-${{ matrix.suite }}-
 
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gufo.cachix.org
+            extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
+            experimental-features = nix-command flakes
+
+      # The NPU designs need IRON and its AIE toolchain, which the Debian
+      # builder lacks. The release tag's Nix npu-designs output is the build
+      # the other packages install; Cachix serves it until a design changes.
+      - name: Build the release's NPU designs
+        run: |
+          set -euo pipefail
+          nix build "github:gufo-org/gufo/$RELEASE_TAG#release.npuDesigns" \
+            --out-link result-npu-designs --print-build-logs --max-jobs 1
+          mkdir -p "$RUNNER_TEMP/npu-designs/share/gufo"
+          cp -rL result-npu-designs/share/gufo/npu "$RUNNER_TEMP/npu-designs/share/gufo/npu"
+
       - name: Build the release package
         run: |
           mkdir -p release "$RUNNER_TEMP/deb-ccache"
           docker run --rm --memory 12g --memory-swap 12g \
             -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=2G \
             -v "$RUNNER_TEMP/deb-ccache:/ccache" \
+            -v "$RUNNER_TEMP/npu-designs:/npu-designs:ro" \
             -v "$PWD:/work" gufo-deb-builder \
-            deb/build-deb "$RELEASE_TAG" /work/release
+            deb/build-deb "$RELEASE_TAG" /work/release /npu-designs
 
       # Also after a failed build: its objects still help the next attempt.
       # The container writes the cache as root.

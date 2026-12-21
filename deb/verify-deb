@@ -52,6 +52,19 @@ if grep -q 'libxrt_coreutil' "$xrt_ldd"; then
   done
   test -s /usr/share/licenses/gufo/third-party/LICENSE.xrt
 fi
+# Releases with the NPU module ship every NPU design file listed in the
+# manifest; the dispatch libraries resolve against the system libraries only.
+npu=/usr/share/gufo/npu
+if [[ -e /usr/lib/gufo/libgufo_npu_xrt.so ]]; then
+  test -s "$npu/npu-artifacts.txt"
+  while IFS= read -r artifact; do
+    test -s "$npu/$artifact"
+  done < "$npu/npu-artifacts.txt"
+  for module in "$npu"/*/*.so; do
+    ldd "$module" > /tmp/gufo-npu-module-ldd
+    if grep -E 'not found|/nix/store/' /tmp/gufo-npu-module-ldd; then exit 1; fi
+  done
+fi
 # The extension SDK must find every recorded tool and dependency, and the
 # compilers must report the versions in its build identity: a different
 # compiler at the same path fails `gufo extension install` (gufo-org/gufo#2260).

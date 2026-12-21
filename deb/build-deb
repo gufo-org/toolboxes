@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Run inside the builder image: deb/build-deb vX.Y.Z /absolute/output/directory
 set -euo pipefail
-[[ $# == 2 && $1 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-  echo 'usage: deb/build-deb vX.Y.Z OUTPUT' >&2; exit 2;
+# Releases with prebuilt NPU design support also need the release's compiled
+# NPU designs: deb/build-deb vX.Y.Z OUTPUT NPU_DESIGNS, where NPU_DESIGNS holds
+# share/gufo/npu/<name>/ from Gufo's Nix npu-designs output at the same
+# revision (the release workflow builds it with Nix).
+[[ ($# == 2 || $# == 3) && $1 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+  echo 'usage: deb/build-deb vX.Y.Z OUTPUT [NPU_DESIGNS]' >&2; exit 2;
 }
 tag=$1
 version=${tag#v}
@@ -20,12 +24,34 @@ cxx=/usr/bin/g++-$suite_gcc
 rocm_headers=/usr/lib/gufo/rocm-headers
 mkdir -p "$2"
 out=$(realpath "$2")
+npu_input=
+if [[ $# == 3 ]]; then npu_input=$(realpath "$3"); fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 git clone --depth 1 --branch "$tag" https://github.com/gufo-org/gufo.git source
 [[ $(tr -d '[:space:]' < source/version.txt) == "$version" ]]
 revision=$(git -C source rev-parse HEAD)
+# Releases that can install prebuilt NPU designs must ship them: CMake
+# otherwise skips the designs without IRON, and the NPU runtime then fails at
+# run time. GUFO_NPU_DESIGNS_REQUIRED makes a missing design a build error.
+npu_options=()
+if grep -q GUFO_NPU_PREBUILT_DESIGNS source/cmake/GufoNpuDesigns.cmake 2>/dev/null; then
+  [[ -n $npu_input && -d $npu_input/share/gufo/npu ]] || {
+    echo "$tag needs its NPU designs: deb/build-deb $tag OUTPUT NPU_DESIGNS" >&2; exit 2;
+  }
+  # A writable copy: the dispatch libraries carry the Nix build's RUNPATH,
+  # which names /nix/store; on Debian they load libstdc++ and libc from the
+  # system, like the executable.
+  cp -rL "$npu_input/share/gufo/npu" npu-designs
+  chmod -R u+w npu-designs
+  for module in npu-designs/*/*.so; do
+    if [[ -e $module ]]; then patchelf --remove-rpath "$module"; fi
+  done
+  npu_options=(-DGUFO_NPU_PREBUILT_DESIGNS="$work/npu-designs" -DGUFO_NPU_DESIGNS_REQUIRED=ON)
+elif [[ -n $npu_input ]]; then
+  echo "$tag cannot install prebuilt NPU designs" >&2; exit 2
+fi
 # Resolve the release's pinned toolchain before CMake probes the Rust decoder.
 # Older releases without Rust do not need a toolchain download.
 if [[ -f source/rust-toolchain.toml ]]; then
@@ -53,7 +79,7 @@ cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_COMPILER=/opt/rocm/core-10.1/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 '-DCMAKE_HIP_ARCHITECTURES=gfx1150;gfx1151' -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
-  -DGUFO_RELEASE_VERSION="$version" -DGUFO_REVISION="$revision" "${launchers[@]}"
+  -DGUFO_RELEASE_VERSION="$version" -DGUFO_REVISION="$revision" "${npu_options[@]}" "${launchers[@]}"
 cmake --build build --parallel "$jobs" --target gufo
 if [[ ${#launchers[@]} -gt 0 ]]; then ccache --show-stats; fi
 DESTDIR="$work/package" cmake --install build --strip
@@ -76,7 +102,7 @@ cp source/LICENSE package/usr/share/doc/gufo/copyright
 # before the NPU runtime link no XRT. Detect XRT from what the built files
 # link, not from source paths, which move between releases.
 shlib_inputs=(-epackage/usr/bin/gufo)
-for module in package/usr/lib/gufo/*.so; do
+for module in package/usr/lib/gufo/*.so package/usr/share/gufo/npu/*/*.so; do
   if [[ -e $module ]]; then shlib_inputs+=("-e$module"); fi
 done
 links_xrt=false
