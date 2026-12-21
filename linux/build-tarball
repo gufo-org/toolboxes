@@ -28,6 +28,12 @@ root="$work/$name"
 mkdir "$root"
 python3 "$packer" pack --package "$package" --revision "$revision" --output "$root/bin"
 python3 "$packer" verify --source "$root/bin" --revision "$revision"
+# Gufo's GPU code ships compressed and without DWARF; revisions with the check
+# fail here when either regresses. Python 3.14 reads the zstd bundles itself.
+if [[ -f $source/tools/ci/check-device-code.py ]]; then
+  nix --extra-experimental-features 'nix-command flakes' shell --inputs-from "$here/.." nixpkgs#python3 \
+    --command python3 "$source/tools/ci/check-device-code.py" "$root/bin/libexec/gufo"
+fi
 licenses="$root/bin/share/licenses/gufo"
 for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
   cp "$licenses/$file" "$root/$file"

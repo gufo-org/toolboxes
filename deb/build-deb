@@ -57,6 +57,12 @@ cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --parallel "$jobs" --target gufo
 if [[ ${#launchers[@]} -gt 0 ]]; then ccache --show-stats; fi
 DESTDIR="$work/package" cmake --install build --strip
+# Gufo's GPU code ships compressed and without DWARF; revisions with the check
+# fail here when either regresses.
+if [[ -f source/tools/ci/check-device-code.py ]]; then
+  python3 source/tools/ci/check-device-code.py package/usr/bin/gufo \
+    --bundler /opt/rocm/core-10.1/lib/llvm/bin/clang-offload-bundler
+fi
 mkdir -p package/DEBIAN package/etc/ld.so.conf.d package/usr/share/doc/gufo debian
 printf '/opt/rocm/core-10.1/lib\n' > package/etc/ld.so.conf.d/gufo-rocm.conf
 printf '/etc/ld.so.conf.d/gufo-rocm.conf\n' > package/DEBIAN/conffiles
