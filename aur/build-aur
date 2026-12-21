@@ -66,6 +66,9 @@ pacman -Rns --noconfirm "${added[@]}" >/dev/null
 ccache_env=()
 if [[ -n "${CCACHE_DIR:-}" ]]; then
   install -d -o builder -g builder "$CCACHE_DIR"
+  # A restored Actions cache belongs to the runner's user; makepkg compiles as
+  # builder, which must be able to write it.
+  chown -R builder:builder "$CCACHE_DIR"
   # Paths are hashed relative to the source parent. They still contain the
   # versioned source directory (gufo-VERSION), so only a build of the same
   # version hits: Gufo's main warm-up builds the predicted next version.
