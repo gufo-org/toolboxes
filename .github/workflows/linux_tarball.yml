@@ -84,7 +84,7 @@ jobs:
           echo "revision=$(git -C gufo rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Restore compiler cache
-        if: ${{ inputs.compiler-cache != false }}
+        if: ${{ format('{0}', inputs.compiler-cache) != 'false' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-ccache
@@ -94,9 +94,10 @@ jobs:
             gufo-release-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
 
       # Gufo's package compiles through ccache when the sandbox sees a
-      # writable /tmp/gufo-ccache; the derivation stays the same.
+      # writable /tmp/gufo-ccache (an optional sandbox path: without the
+      # directory it compiles uncached); the derivation stays the same.
       - name: Prepare compiler cache
-        if: ${{ inputs.compiler-cache != false }}
+        if: ${{ format('{0}', inputs.compiler-cache) != 'false' }}
         run: |
           mkdir -p /tmp/gufo-ccache
           chmod -R a+rwX /tmp/gufo-ccache
@@ -110,7 +111,7 @@ jobs:
             extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
             experimental-features = nix-command flakes
             accept-flake-config = true
-            extra-sandbox-paths = /tmp/gufo-ccache
+            extra-sandbox-paths = /tmp/gufo-ccache?
 
       # The same derivation as the engine in gufo-runtime-release-image, so
       # the archive and the image carry the same build of Gufo and its ROCm.
@@ -122,7 +123,7 @@ jobs:
             ./toolboxes#gufo-release --out-link result-gufo --print-build-logs --cores 4 --max-jobs 1
 
       - name: Save compiler cache
-        if: ${{ !cancelled() && inputs.compiler-cache != false }}
+        if: ${{ !cancelled() && format('{0}', inputs.compiler-cache) != 'false' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-ccache
