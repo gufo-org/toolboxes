@@ -6,7 +6,13 @@ name: Build Linux Archive
 # release workflow calls it with the tag and attaches the result; run it by
 # hand to check a tag or commit. Pull requests here that change the archive
 # build it from Gufo main, because Gufo's next release builds whatever reaches
-# main.
+# main. The release workflow builds the engine first and pushes it to
+# gufo.cachix.org, so its call substitutes the engine; other runs compile it
+# through a compiler cache. They restore their own gufo-archive entries or the
+# release workflow's gufo-release ones, but save only gufo-archive entries:
+# a build here may compile any Gufo commit, and its sandbox writes the cache,
+# so the release engine never restores them. A pull request saves under its
+# merge ref, which no main run restores.
 on:
   pull_request:
     paths:
@@ -20,6 +26,11 @@ on:
         description: Gufo commit or tag to package
         required: true
         type: string
+      compiler-cache:
+        description: Restore and save the compiler cache; off when the engine is already in gufo.cachix.org
+        required: false
+        type: boolean
+        default: true
     outputs:
       version:
         description: Gufo version in the archive name
@@ -72,6 +83,26 @@ jobs:
           echo "version=$(tr -d '[:space:]' < gufo/version.txt)" >> "$GITHUB_OUTPUT"
           echo "revision=$(git -C gufo rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Restore compiler cache
+        if: ${{ format('{0}', inputs.compiler-cache) != 'false' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/gufo-ccache
+          key: gufo-archive-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gufo-archive-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
+            gufo-release-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      # Gufo's package compiles through ccache when the sandbox sees a
+      # writable /tmp/gufo-ccache (an optional sandbox path: without the
+      # directory it compiles uncached); the derivation stays the same.
+      - name: Prepare compiler cache
+        if: ${{ format('{0}', inputs.compiler-cache) != 'false' }}
+        run: |
+          mkdir -p /tmp/gufo-ccache
+          chmod -R a+rwX /tmp/gufo-ccache
+          chmod 1777 /tmp/gufo-ccache
+
       - name: Install Nix
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
@@ -80,6 +111,7 @@ jobs:
             extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
             experimental-features = nix-command flakes
             accept-flake-config = true
+            extra-sandbox-paths = /tmp/gufo-ccache?
 
       # The same derivation as the engine in gufo-runtime-release-image, so
       # the archive and the image carry the same build of Gufo and its ROCm.
@@ -89,6 +121,13 @@ jobs:
         run: |
           nix build --override-input gufo-engine "github:gufo-org/gufo/$REVISION" \
             ./toolboxes#gufo-release --out-link result-gufo --print-build-logs --cores 4 --max-jobs 1
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && format('{0}', inputs.compiler-cache) != 'false' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/gufo-ccache
+          key: gufo-archive-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package the archive
         run: toolboxes/linux/build-tarball gufo result-gufo release

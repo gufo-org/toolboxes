@@ -146,28 +146,44 @@ esac
 
 class WindowsRequestTests(unittest.TestCase):
     TITLE = 'Windows release v1.2.3 (toolboxes 77-2)'
+    MAIN = 'a' * 40
 
-    def run_request(self, runs, args=('v1.2.3', '77-2')):
+    def run_request(self, runs, args=('v1.2.3', '77-2'), existing=(), artifacts=(), fresh=None):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             (folder / 'runs.json').write_text(json.dumps({'workflow_runs': runs}))
-            # The run appears from the second listing after the dispatch on.
+            (folder / 'existing.json').write_text(json.dumps({'workflow_runs': list(existing)}))
+            (folder / 'artifacts.json').write_text(json.dumps({'artifacts': list(artifacts)}))
+            # Before the dispatch the listing shows the existing runs; the
+            # requested run appears from the second listing after it on.
             (folder / 'gh').write_text('''#!/bin/sh
 case "$2" in
   */dispatches) printf '%s\\n' "$*" > "$CAPTURE"; exit 0 ;;
+  */commits/main) echo "$MAIN" ; exit 0 ;;
+  */artifacts) jq -r "$4" "$ARTIFACTS"; exit 0 ;;
 esac
+if [ ! -e "$CAPTURE" ]; then jq -r "$4" "$EXISTING"; exit 0; fi
 count=$(cat "$COUNT" 2>/dev/null || echo 0)
 echo $((count + 1)) > "$COUNT"
-if [ -e "$CAPTURE" ] && [ "$count" -ge 1 ]; then jq -r "$4" "$RUNS"; else echo '{"workflow_runs": []}' | jq -r "$4"; fi
+if [ "$count" -ge 1 ]; then jq -r "$4" "$RUNS"; else echo '{"workflow_runs": []}' | jq -r "$4"; fi
 ''')
             (folder / 'gh').chmod(0o755)
             capture = folder / 'dispatch'
             env = dict(os.environ, PATH=f'{folder}:{os.environ["PATH"]}', CAPTURE=str(capture),
                        COUNT=str(folder / 'count'), RUNS=str(folder / 'runs.json'),
-                       WINDOWS_RUN_WAIT_SECONDS='3', WINDOWS_RUN_POLL_SECONDS='0')
+                       EXISTING=str(folder / 'existing.json'), ARTIFACTS=str(folder / 'artifacts.json'),
+                       MAIN=self.MAIN, WINDOWS_RUN_WAIT_SECONDS='3', WINDOWS_RUN_POLL_SECONDS='0')
+            env.pop('WINDOWS_RELEASE_FRESH', None)
+            if fresh is not None:
+                env['WINDOWS_RELEASE_FRESH'] = fresh
             result = subprocess.run([str(ROOT / 'tools/request-windows-release'), *args], env=env,
                                     capture_output=True, text=True)
             return result, capture.read_text() if capture.exists() else ''
+
+    def existing(self, identity, status='in_progress', conclusion=None, sha=None, title=None, attempt=1):
+        return {'id': identity, 'status': status, 'conclusion': conclusion, 'run_attempt': attempt,
+                'head_sha': sha or self.MAIN,
+                'display_title': title or 'Windows release v1.2.3 (toolboxes 70-1)'}
 
     def test_finds_the_run_named_for_this_request(self):
         result, dispatch = self.run_request([
@@ -180,6 +196,45 @@ if [ -e "$CAPTURE" ] && [ "$count" -ge 1 ]; then jq -r "$4" "$RUNS"; else echo '
         self.assertIn('event_type=windows-release', dispatch)
         self.assertIn('client_payload[tag]=v1.2.3', dispatch)
         self.assertIn('client_payload[request]=77-2', dispatch)
+
+    def test_reuses_a_running_build_of_the_tag_at_main(self):
+        for status in ('queued', 'in_progress'):
+            with self.subTest(status=status):
+                result, dispatch = self.run_request([], existing=[self.existing(21, status)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, '21\n')
+                self.assertEqual(dispatch, '')
+
+    def test_reuses_a_successful_build_with_its_zip(self):
+        run = self.existing(22, 'completed', 'success', attempt=2)
+        zip_artifact = {'name': 'windows-release-v1.2.3-2', 'expired': False}
+        result, dispatch = self.run_request([], existing=[run], artifacts=[zip_artifact])
+        self.assertEqual(result.stdout, '22\n')
+        self.assertEqual(dispatch, '')
+        for artifacts in ([], [dict(zip_artifact, expired=True)], [dict(zip_artifact, name='windows-release-v1.2.3-1')]):
+            with self.subTest(artifacts=artifacts):
+                result, dispatch = self.run_request([{'id': 13, 'display_title': self.TITLE}],
+                                                    existing=[run], artifacts=artifacts)
+                self.assertEqual(result.stdout, '13\n')
+                self.assertIn('event_type=windows-release', dispatch)
+
+    def test_dispatches_when_no_build_can_be_reused(self):
+        for run in (self.existing(23, 'completed', 'failure'),
+                    self.existing(24, 'completed', 'cancelled'),
+                    self.existing(25, sha='b' * 40),
+                    self.existing(26, title='Windows release v1.2.4 (toolboxes 70-1)'),
+                    self.existing(27, title='Windows release v1.2.3')):
+            with self.subTest(run=run['id']):
+                result, dispatch = self.run_request([{'id': 13, 'display_title': self.TITLE}], existing=[run])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, '13\n')
+                self.assertIn('event_type=windows-release', dispatch)
+
+    def test_fresh_request_never_reuses(self):
+        result, dispatch = self.run_request([{'id': 13, 'display_title': self.TITLE}],
+                                            existing=[self.existing(21)], fresh='true')
+        self.assertEqual(result.stdout, '13\n')
+        self.assertIn('event_type=windows-release', dispatch)
 
     def test_missing_run_times_out(self):
         result, dispatch = self.run_request([{'id': 11, 'display_title': 'Windows release v1.2.3 (toolboxes 77-1)'}])

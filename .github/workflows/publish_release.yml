@@ -119,12 +119,17 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: gufo-org
           repositories: gufo
+          permission-actions: read
           permission-contents: write
 
+      # Reuses a queued, running or successful build of this tag at Gufo's
+      # current main, such as one a cancelled attempt started; replacing the
+      # assets always builds again.
       - name: Start the Windows build in Gufo
         id: windows-run
         env:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+          WINDOWS_RELEASE_FRESH: ${{ env.REPLACE_WINDOWS_ASSETS }}
         run: |
           run_id=$(tools/request-windows-release "$RELEASE_TAG" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
           echo "id=$run_id" >> "$GITHUB_OUTPUT"
@@ -378,15 +383,125 @@ jobs:
           gh release upload "$RELEASE_TAG" --repo gufo-org/gufo "${upload_args[@]}" \
             ./*.deb ./*.deb.sha256
 
+  # The release engine, which the Linux archive and both images carry, built
+  # once from the tagged commit and pushed to gufo.cachix.org; those jobs then
+  # substitute it instead of each compiling it for about 30 minutes. Only this
+  # job receives the Cachix token, and only on main: this workflow starts from
+  # a release dispatch or by hand, never from a pull request. It restores only
+  # gufo-release compiler caches, which only this job saves, from earlier
+  # tags; the Linux archive workflow, which may compile any commit, saves
+  # gufo-archive entries instead.
+  build-engine:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only)) }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h
+
+      - name: Check out Toolboxes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for the Cachix token
+        env:
+          CACHIX_AUTH_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.CACHIX_AUTH_TOKEN || '' }}
+        run: |
+          if [[ -z "$CACHIX_AUTH_TOKEN" ]]; then
+            echo "::error::The release engine is pushed to gufo.cachix.org: run from main with the CACHIX_AUTH_TOKEN secret" >&2
+            exit 1
+          fi
+
+      # Every later job builds this commit, so they all carry the same engine.
+      - name: Resolve the tagged commit
+        id: source
+        run: |
+          set -euo pipefail
+          tags=$(git ls-remote https://github.com/gufo-org/gufo "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
+          revision=$(awk -v ref="refs/tags/${RELEASE_TAG}^{}" '$2 == ref { print $1 }' <<< "$tags")
+          if [[ -z "$revision" ]]; then
+            revision=$(awk -v ref="refs/tags/${RELEASE_TAG}" '$2 == ref { print $1 }' <<< "$tags")
+          fi
+          if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "No commit for Gufo tag ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/gufo-ccache
+          key: gufo-release-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gufo-release-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      # Gufo's package compiles through ccache when the sandbox sees a
+      # writable /tmp/gufo-ccache, keyed on the preprocessed host and device
+      # passes; the derivation, and so its store path, stay the same.
+      - name: Prepare compiler cache
+        run: |
+          mkdir -p /tmp/gufo-ccache
+          chmod -R a+rwX /tmp/gufo-ccache
+          chmod 1777 /tmp/gufo-ccache
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gufo.cachix.org
+            extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+            extra-sandbox-paths = /tmp/gufo-ccache
+
+      # Pushes what this job builds, without sources and archives, before the
+      # job ends.
+      - name: Enable Cachix
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: gufo
+          authToken: ${{ github.ref == 'refs/heads/main' && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ github.ref != 'refs/heads/main' }}
+          pushFilter: '(-source$|\.tar\.gz$)'
+
+      - name: Build the release engine
+        env:
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          set -euo pipefail
+          nix build --override-input gufo-engine "github:gufo-org/gufo/$REVISION" \
+            .#gufo-release --out-link result-gufo --print-build-logs --cores 4 --max-jobs 1
+          result-gufo/bin/gufo --version | grep -F "gufo version ${RELEASE_VERSION} ("
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/gufo-ccache
+          key: gufo-release-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
   # The relocatable Linux archive, from the engine of the release image.
   build-linux:
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only)) }}
-    needs: prepare
+    needs: [prepare, build-engine]
     permissions:
       contents: read
     uses: ./.github/workflows/linux_tarball.yml
     with:
-      gufo-ref: ${{ needs.prepare.outputs.tag }}
+      gufo-ref: ${{ needs.build-engine.outputs.revision }}
+      compiler-cache: false
 
   publish-linux:
     needs: [prepare, build-linux]
@@ -442,7 +557,7 @@ jobs:
 
   build-and-push:
     if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.windows-only || inputs.deb-only || inputs.linux-only)) }}
-    needs: prepare
+    needs: [prepare, build-engine]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -457,6 +572,8 @@ jobs:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_SERIES: ${{ needs.prepare.outputs.series }}
+      # The tagged commit; gufo.cachix.org serves its engine from build-engine.
+      GUFO_INPUT: github:gufo-org/gufo/${{ needs.build-engine.outputs.revision }}
     steps:
       - name: Free disk space
         run: |
@@ -487,8 +604,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gufo_input="github:gufo-org/gufo/${RELEASE_TAG}"
-          actual_version=$(nix eval --raw "${gufo_input}#lib.releaseVersion")
+          actual_version=$(nix eval --raw "${GUFO_INPUT}#lib.releaseVersion")
           if [[ "$actual_version" != "$RELEASE_VERSION" ]]; then
             echo "Tag ${RELEASE_TAG} reports version ${actual_version}, expected ${RELEASE_VERSION}" >&2
             exit 1
@@ -500,7 +616,6 @@ jobs:
           set -euo pipefail
           image_name="${{ env.IMAGE_PREFIX }}/${{ matrix.target }}"
           exact_image="${image_name}:${RELEASE_VERSION}"
-          gufo_input="github:gufo-org/gufo/${RELEASE_TAG}"
 
           if docker manifest inspect "$exact_image" >/dev/null 2>&1; then
             echo "Using existing immutable image ${exact_image}."
@@ -508,7 +623,7 @@ jobs:
             publish_exact=false
           else
             nix build \
-              --override-input gufo-engine "$gufo_input" \
+              --override-input gufo-engine "$GUFO_INPUT" \
               ".#packages.x86_64-linux.${{ matrix.target }}-release-image" \
               --out-link "result-${{ matrix.target }}"
             docker load < "result-${{ matrix.target }}"

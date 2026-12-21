@@ -5,6 +5,13 @@
 # (Contents write). Gufo's windows-release.yml names its run after the tag and
 # REQUEST, which is how this finds it, so REQUEST must be unique per attempt
 # (this run's ID and attempt).
+#
+# A Toolboxes request for the same tag that started at Gufo's current main
+# builds the same ZIP with the same packaging tools. If one is queued, running
+# or succeeded with its ZIP still downloadable, this prints its ID instead of
+# starting another build: a dispatch from a cancelled attempt would otherwise
+# hold the tag's Windows concurrency group while the new build waits behind
+# it. WINDOWS_RELEASE_FRESH=true always starts a new build.
 set -euo pipefail
 [[ $# == 2 && $1 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $2 =~ ^[0-9A-Za-z-]+$ ]] || {
   echo 'usage: tools/request-windows-release vX.Y.Z REQUEST' >&2; exit 2;
@@ -14,6 +21,31 @@ request=$2
 wait_seconds=${WINDOWS_RUN_WAIT_SECONDS:-300}
 interval=${WINDOWS_RUN_POLL_SECONDS:-10}
 title="Windows release $tag (toolboxes $request)"
+runs="repos/gufo-org/gufo/actions/workflows/windows-release.yml/runs?event=repository_dispatch&per_page=50"
+
+if [[ ${WINDOWS_RELEASE_FRESH:-false} != true ]]; then
+  main_sha=$(gh api repos/gufo-org/gufo/commits/main --jq .sha)
+  [[ $main_sha =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected Gufo main revision: $main_sha" >&2; exit 1; }
+  # Newest first; a failed or cancelled build is never reused.
+  candidates=$(gh api "$runs" --jq ".workflow_runs[]
+    | select(.head_sha == \"$main_sha\")
+    | select(.display_title | startswith(\"Windows release $tag (toolboxes \"))
+    | select(.status != \"completed\" or .conclusion == \"success\")
+    | \"\(.id) \(.status) \(.run_attempt)\"")
+  while read -r run_id status attempt; do
+    [[ $run_id =~ ^[0-9]+$ ]] || continue
+    if [[ $status == completed ]]; then
+      artifact="windows-release-${tag}-${attempt}"
+      found=$(gh api "repos/gufo-org/gufo/actions/runs/$run_id/artifacts" \
+        --jq "[.artifacts[] | select(.name == \"$artifact\" and (.expired | not))] | length")
+      [[ $found == 1 ]] || continue
+    fi
+    echo "Reusing the Windows build of $tag at Gufo $main_sha ($status):" >&2
+    echo "Gufo run: https://github.com/gufo-org/gufo/actions/runs/$run_id" >&2
+    echo "$run_id"
+    exit 0
+  done <<< "$candidates"
+fi
 
 gh api repos/gufo-org/gufo/dispatches -f event_type=windows-release \
   -f "client_payload[tag]=$tag" -f "client_payload[request]=$request" >/dev/null
@@ -21,7 +53,7 @@ echo "Requested the Windows build of $tag; waiting for its run." >&2
 
 deadline=$((SECONDS + wait_seconds))
 while (( SECONDS < deadline )); do
-  run_id=$(gh api "repos/gufo-org/gufo/actions/workflows/windows-release.yml/runs?event=repository_dispatch&per_page=50" \
+  run_id=$(gh api "$runs" \
     --jq ".workflow_runs[] | select(.display_title == \"$title\") | .id" | head -n 1) || true
   if [[ $run_id =~ ^[0-9]+$ ]]; then
     echo "Gufo run: https://github.com/gufo-org/gufo/actions/runs/$run_id" >&2
