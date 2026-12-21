@@ -64,7 +64,14 @@ next release unnoticed. Run `Build AUR Package` by hand with a Gufo tag or
 commit to check one outside a release. The job takes the ROCm packages from the
 Arch mirrors on each run (about 3 GB) and keeps its ccache directory in the
 calling repository's Actions cache: a rerun on the same release pull request
-reuses it, and Gufo's cache pruning drops it with the pull request.
+reuses it, and Gufo's cache pruning drops it with the pull request. Every
+compile path contains the versioned source directory (`gufo-VERSION`), so
+only a build of the same version hits. After each release Gufo runs the build
+on `main` with the `version` input set to the predicted next version, which
+leaves a `main` entry that the next release pull request restores. HIP
+sources compile through Gufo's `cmake/hip_ccache_device.py`, which adds their
+preprocessed host and device passes to the key: ccache alone records no
+headers for a HIP compile and would reuse an object after a header changed.
 
 To build locally (the release fields follow the version given; without a
 tarball, makepkg downloads the release from GitHub):
