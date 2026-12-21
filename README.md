@@ -51,7 +51,16 @@ hour. Configure `RELEASE_APP_CLIENT_ID` (variable) and
 installed on Gufo with Contents write and Actions read permissions. The job
 mints its upload token after the build; existing release assets are never
 overwritten. Use the manual stable release workflow with a Gufo tag to recover
-a failed run.
+a failed run. A rerun, or a new run for the same tag, waits for a queued,
+running or successful Windows build of that tag at Gufo's current `main`
+instead of starting another; `replace-windows-assets` always builds again.
+
+The stable release workflow builds the release engine once, from the tagged
+commit, and pushes it to `gufo.cachix.org`; the Linux archive and both images
+substitute it. Configure `CACHIX_AUTH_TOKEN` (secret) for this repository. Only
+that job receives it, and only on `main`. Its compiler cache is restored only
+from earlier release engine builds, never from the Linux archive workflow,
+which may compile any commit.
 
 `Prune Actions Caches` keeps only the newest entry per cache prefix so the
 repository stays under the 10 GB Actions cache limit.
