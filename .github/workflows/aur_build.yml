@@ -19,12 +19,26 @@ on:
         description: Gufo commit or tag to package
         required: true
         type: string
+      version:
+        description: >-
+          Version to build the source as, instead of its version.txt. It names
+          the source directory, which is part of every compiler cache key: a
+          warm-up on Gufo main builds the predicted next version, so its
+          release pull request hits the cache.
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       gufo-ref:
         description: Gufo commit or tag to package, for example v0.41.0
         required: true
         type: string
+      version:
+        description: Version to build the source as, instead of its version.txt
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -62,8 +76,14 @@ jobs:
       # The same tree GitHub serves as the release tarball once tagged.
       - name: Archive the Gufo source
         id: source
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version }}
         run: |
-          version=$(tr -d '[:space:]' < gufo/version.txt)
+          version=${VERSION_OVERRIDE:-$(tr -d '[:space:]' < gufo/version.txt)}
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a version like 0.2.0, got: $version" >&2
+            exit 1
+          fi
           git -C gufo archive --format=tar --prefix="gufo-${version}/" HEAD \
             | gzip -n > "gufo-${version}.tar.gz"
           echo "version=${version}" >> "$GITHUB_OUTPUT"

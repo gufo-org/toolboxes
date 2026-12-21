@@ -66,13 +66,24 @@ pacman -Rns --noconfirm "${added[@]}" >/dev/null
 ccache_env=()
 if [[ -n "${CCACHE_DIR:-}" ]]; then
   install -d -o builder -g builder "$CCACHE_DIR"
-  # The source directory name carries the version: hash paths relative to it.
+  # Paths are hashed relative to the source parent. They still contain the
+  # versioned source directory (gufo-VERSION), so only a build of the same
+  # version hits: Gufo's main warm-up builds the predicted next version.
   ccache_env=(
     CCACHE_DIR="$CCACHE_DIR" CCACHE_BASEDIR="$work/src" CCACHE_NOHASHDIR=true
     CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-2G}"
     CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
-    CMAKE_HIP_COMPILER_LAUNCHER=ccache
   )
+  # ccache alone records no headers for a HIP compile and would reuse a HIP
+  # object after a header changed. Gufo's cmake/hip_ccache_device.py adds the
+  # preprocessed host and device passes to the key; a source without it
+  # compiles HIP uncached. The recipe's makedepends provide Python.
+  hip_launcher="gufo-${version}/cmake/hip_ccache_device.py"
+  if tar -tzf "$source_file" "$hip_launcher" >/dev/null 2>&1; then
+    ccache_env+=("CMAKE_HIP_COMPILER_LAUNCHER=/usr/bin/python3;-I;$work/src/$hip_launcher;ccache")
+  else
+    echo "No $hip_launcher in the source: compiling HIP without ccache"
+  fi
   as_builder env "${ccache_env[@]}" ccache --zero-stats >/dev/null
 fi
 
