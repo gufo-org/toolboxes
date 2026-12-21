@@ -15,5 +15,5 @@ if [[ "$current" != "$EXPECTED_REVISION" ]]; then
   echo "Skipping stale build $EXPECTED_REVISION; main is $current."
   exit 0
 fi
-docker push "${IMAGE_NAME}:edge"
+"$(dirname "$0")/push-image" "docker-archive:result-${TARGET}" "${IMAGE_NAME}:edge"
 echo "Published ${IMAGE_NAME}:edge from Gufo ${GUFO_REVISION}" >> "$GITHUB_STEP_SUMMARY"

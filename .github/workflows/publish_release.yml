@@ -632,13 +632,15 @@ jobs:
 
           docker run --rm "$exact_image" gufo --version \
             | grep -F "gufo version ${RELEASE_VERSION} ("
+          # tools/push-image pushes gzip layers and fails unless the registry
+          # serves every tag as the same all-gzip manifest.
           if [[ "$publish_exact" == true ]]; then
-            docker push "$exact_image"
+            source_ref="docker-archive:result-${{ matrix.target }}"
+          else
+            source_ref="docker://${exact_image}"
           fi
-          docker tag "$exact_image" "${image_name}:${RELEASE_SERIES}"
-          docker tag "$exact_image" "${image_name}:latest"
-          docker push "${image_name}:${RELEASE_SERIES}"
-          docker push "${image_name}:latest"
+          nix shell --inputs-from . nixpkgs#skopeo -c tools/push-image "$source_ref" \
+            "$exact_image" "${image_name}:${RELEASE_SERIES}" "${image_name}:latest"
 
   publish-release:
     # Gufo creates its release as a draft, so every asset is attached before
