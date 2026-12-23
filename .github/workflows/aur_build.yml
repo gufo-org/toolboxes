@@ -103,12 +103,14 @@ jobs:
       - name: Build the Arch Linux builder image
         run: docker build -t gufo-aur-builder -f toolboxes/aur/Dockerfile toolboxes/aur
 
+      # CCACHE_MAXSIZE: one package build fills about 350 MB. Gufo's cache budget
+      # (tools/ci/prune_caches.py) allows this cache 400 MB.
       - name: Build, check, install and run the package
         env:
           VERSION: ${{ steps.source.outputs.version }}
         run: |
           mkdir -p "$RUNNER_TEMP/aur-ccache" aur-out
-          docker run --rm --memory 14g --memory-swap 14g -e JOBS=4 -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=2G \
+          docker run --rm --memory 14g --memory-swap 14g -e JOBS=4 -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=400M \
             -v "$PWD/toolboxes:/work:ro" -v "$PWD:/in:ro" -v "$PWD/aur-out:/out" \
             -v "$RUNNER_TEMP/aur-ccache:/ccache" -w /work gufo-aur-builder \
             aur/build-aur "$VERSION" /out "/in/gufo-${VERSION}.tar.gz"
