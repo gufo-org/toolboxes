@@ -80,6 +80,15 @@ cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_HIP_COMPILER=/opt/rocm/core-10.1/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 '-DCMAKE_HIP_ARCHITECTURES=gfx1150;gfx1151' -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
   -DGUFO_RELEASE_VERSION="$version" -DGUFO_REVISION="$revision" "${npu_options[@]}" "${launchers[@]}"
+# gitlab.freedesktop.org refuses hrx-system's libdrm archive to CI at times
+# (HTTP 429) and serves the same commit to git. Releases with this tool fetch it
+# with git; hrx-system still checks the pinned hash, and downloads the archive
+# itself when this fails.
+if [[ -f source/tools/ci/loom_libdrm.py ]]; then
+  { cmake --build build --target loom/src/gufo_loom_upstream-stamp/gufo_loom_upstream-download &&
+    python3 source/tools/ci/loom_libdrm.py build/loom/s build/loom/archives; } ||
+    echo '::warning::could not fetch the libdrm sources with git'
+fi
 cmake --build build --parallel "$jobs" --target gufo
 if [[ ${#launchers[@]} -gt 0 ]]; then ccache --show-stats; fi
 DESTDIR="$work/package" cmake --install build --strip
