@@ -61,24 +61,29 @@ fi
 jobs=${JOBS:-2}
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be positive' >&2; exit 2; }
 # With CCACHE_DIR set (the release workflow mounts a restored cache there),
-# compile C, C++ and HIP through ccache. Gufo's CMake finds ccache for C and
-# C++ itself but leaves HIP alone outside clang-cl; older releases do neither.
-# CCACHE_BASEDIR makes the random work directory irrelevant to cache hits.
+# compile C, C++ and HIP through ccache. GUFO_CCACHE_HIP makes Gufo compile HIP
+# through its own launcher: ccache alone sees neither the headers of the device
+# pass nor, in trixie's version, the -Xarch_device options, and returns objects
+# built without them. Releases without that option compile HIP uncached.
+# CCACHE_BASEDIR makes the random work directory irrelevant to cache hits for C
+# and C++.
 launchers=()
 if [[ -n ${CCACHE_DIR:-} ]] && command -v ccache >/dev/null; then
   export CCACHE_BASEDIR=$work CCACHE_NOHASHDIR=true
-  launchers=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_HIP_COMPILER_LAUNCHER=ccache)
+  launchers=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DGUFO_CCACHE_HIP=ON)
   ccache --zero-stats
 fi
 # Name the compilers by version: the extension SDK records these paths, and
 # /usr/bin/c++ follows the suite's default GCC (gufo-org/gufo#2260).
+# GUFO_DEVICE_DEBUG_INFO=OFF keeps debug information out of the GPU code, as in
+# Gufo's release preset; check-device-code.py below checks it.
 cmake -S source -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
   -DHIPCUB_INCLUDE_DIR="$rocm_headers/include" -DROCPRIM_INCLUDE_DIR="$rocm_headers/include" \
   -DROCWMMA_INCLUDE_DIR="$rocm_headers/include" \
   -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH=/opt/rocm/core-10.1 \
   -DCMAKE_HIP_COMPILER=/opt/rocm/core-10.1/lib/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm/core-10.1 \
-  -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 '-DCMAKE_HIP_ARCHITECTURES=gfx1150;gfx1151' -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF \
+  -DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm/core-10.1 '-DCMAKE_HIP_ARCHITECTURES=gfx1150;gfx1151' -DCMAKE_SKIP_INSTALL_RPATH=ON -DBUILD_TESTING=OFF -DGUFO_BUILD_TOOLS=OFF -DGUFO_DEVICE_DEBUG_INFO=OFF \
   -DGUFO_RELEASE_VERSION="$version" -DGUFO_REVISION="$revision" "${npu_options[@]}" "${launchers[@]}"
 # gitlab.freedesktop.org refuses hrx-system's libdrm archive to CI at times
 # (HTTP 429) and serves the same commit to git. Releases with this tool fetch it
