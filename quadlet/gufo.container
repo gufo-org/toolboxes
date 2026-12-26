@@ -33,8 +33,9 @@ PublishPort=127.0.0.1:8080:8080
 Ulimit=memlock=-1
 UserNS=keep-id:uid=1000,gid=1000
 
-# Model artifacts are user data: XDG_DATA_HOME, read-only.
-Volume=%h/.local/share/gufo/models:/models:ro,z
+# The data folder of an installed gufo: models, extension modules and the place
+# where the servers of this user find each other. Writable for all three.
+Volume=%h/.local/share/gufo:/home/gufo/.local/share/gufo:rw,z
 # Continuation snapshots and the GGUF digest cache cost a re-prefill or a full
 # re-hash of every shard to rebuild, so the host side is XDG_STATE_HOME rather
 # than the cache root that a cleanup pass treats as disposable. Inside the
@@ -49,7 +50,7 @@ Environment=XDG_CACHE_HOME=/var/cache
 # Without --speculative the model decodes one token per step (AR); MTP needs
 # both flags. The vision sidecar (--mmproj) is discovered beside the model, the
 # MTP one is not.
-Exec=gufo serve llm --model /models/qwen3.8-flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf --host 0.0.0.0 --port 8080 --speculative mtp --mtp-model /models/qwen3.8-flash-next/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf --cache-disk /var/cache/gufo/continuation
+Exec=gufo serve llm --model /home/gufo/.local/share/gufo/models/qwen3.8-flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf --host 0.0.0.0 --port 8080 --speculative mtp --mtp-model /home/gufo/.local/share/gufo/models/qwen3.8-flash-next/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf --cache-disk /var/cache/gufo/continuation
 
 # A probe with no bound inherits Podman's 30 s healthcheck timeout, so a wedged
 # server is judged by curl hanging instead of by the request it cannot answer.

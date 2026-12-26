@@ -31,7 +31,7 @@ following the XDG base directory specification:
 
 | Host path | Container path | Role |
 | :--- | :--- | :--- |
-| `~/.local/share/gufo/models` | `/models` (`ro`) | `$XDG_DATA_HOME`: model artifacts, real user data |
+| `~/.local/share/gufo` | `/home/gufo/.local/share/gufo` (`rw`) | `$XDG_DATA_HOME`: models, extension modules and the server list, shared with an installed gufo |
 | `~/.local/state/gufo` | `/var/cache/gufo` (`rw`) | `$XDG_STATE_HOME` on the host, cache root in the container |
 
 Both continuation snapshots and the GGUF digest cache live under that second
@@ -54,10 +54,18 @@ the first shard (`…-00001-of-00004.gguf`) is enough. Hugging Face symlink
 layouts have the same constraint as in the [quick start](quickstart.md): mount
 the repository root, not an individual snapshot directory.
 
-The `:z` on the model mount relabels that tree so the container can read it. It
+If `~/.local/share/gufo/models` is itself a link to another disk, mount the link's
+target at the same path too, or the link points nowhere in the container:
+`Volume=/srv/models:/srv/models:ro`.
+
+Extension modules work only with the Gufo build they were built for. If you also
+use an installed Gufo, run `gufo extension update` in both after installing or
+updating an extension in one of them.
+
+The `:z` on the data mount relabels that tree so the container can read it. It
 is safe here because the directory belongs to Gufo, but if several engines
-share one large weight tree, point `Volume=` at that tree instead — for example
-`~/models` — and prefer `PodmanArgs=--security-opt=label=disable` over `:z`,
+share one large weight tree, mount that tree as well — for example
+`Volume=%h/models:/models:ro` — and prefer `PodmanArgs=--security-opt=label=disable` over `:z`,
 which would relabel the shared tree every start.
 
 ## 2. Install the unit
@@ -332,7 +340,7 @@ responses and should retry. Consequences for the unit:
   sudo ausearch -m avc -ts recent | grep -E '/dev/kfd|hsa_device_t'
   sudo setsebool -P container_use_devices true
   ```
-- `Failed to open GGUF … Permission denied` on an SELinux host: the model mount
+- `Failed to open GGUF … Permission denied` on an SELinux host: the data mount
   has no label access. Use `:z` for a directory Gufo owns, or
   `PodmanArgs=--security-opt=label=disable` for a shared weight tree you do not
   want relabelled. `ls -dZ <dir>` reports `container_file_t` once the relabel

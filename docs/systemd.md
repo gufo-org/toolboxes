@@ -10,7 +10,8 @@ hand-written unit; that form is also the only option for Docker.
 
 ## 1. Directory Setup
 
-Create the local models folder on your host:
+Create the data folder on your host. The unit mounts all of `~/.local/share/gufo`,
+so the container uses the same models and extension modules as an installed Gufo:
 
 ```bash
 mkdir -p ~/.local/share/gufo/models
@@ -20,6 +21,10 @@ Place your model GGUF file inside:
 ```bash
 cp /path/to/my-model.gguf ~/.local/share/gufo/models/model.gguf
 ```
+
+If `~/.local/share/gufo/models` is itself a link to another disk, mount the link's
+target at the same path too, or the link points nowhere in the container:
+`-v /srv/models:/srv/models:ro`.
 
 ---
 
