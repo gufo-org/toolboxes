@@ -1,0 +1,64 @@
+name: Check Development Image
+
+# Builds the gufo-dev image, then builds Gufo from the revision flake.lock pins
+# inside it and runs a small test. An image that cannot build Gufo fails here
+# instead of after the merge, when build_and_publish.yml would publish it.
+on:
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/gufo-dev.nix'
+      - 'tools/check-dev-image'
+      - '.github/workflows/dev_image_check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-image-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-gufo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          sudo docker system prune --all --force
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the pinned Gufo revision
+        id: gufo
+        run: echo "revision=$(jq -er '.nodes["gufo-engine"].locked.rev' flake.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Gufo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/gufo
+          ref: ${{ steps.gufo.outputs.revision }}
+          path: gufo
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gufo.cachix.org
+            extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Build the development image
+        run: nix build .#packages.x86_64-linux.gufo-dev-image --out-link result-gufo-dev
+
+      - name: Load the development image
+        run: docker load < result-gufo-dev
+
+      - name: Build Gufo in the image
+        run: tools/check-dev-image ghcr.io/gufo-org/toolboxes/gufo-dev:edge gufo
