@@ -62,13 +62,19 @@ let
 
   # Development tools that belong on PATH but not in the dependency search
   # paths: GNU make for generators other than Ninja, ffmpeg and ffprobe because
-  # a source build keeps the bare command names, and a Python with numpy for the
-  # CTest-driven reference comparisons. python3 alone is not enough: three of
-  # the tests CMake registers import numpy.
+  # a source build keeps the bare command names, the glibc locale command that
+  # one CLI test runs, and a Python with the packages the CPU tests import:
+  # numpy for the reference comparisons, jsonschema for the extension schema,
+  # and the OpenAI client, which brings httpx, for the functional harness.
   devTools = [
     p.gnumake
     p.ffmpeg-headless
-    (p.python3.withPackages (ps: [ ps.numpy ]))
+    (p.lib.getBin p.stdenv.cc.libc)
+    (p.python3.withPackages (ps: [
+      ps.jsonschema
+      ps.numpy
+      ps.openai
+    ]))
   ];
 
   # Transitive CMake configuration providers: hip-config-amd.cmake searches for
