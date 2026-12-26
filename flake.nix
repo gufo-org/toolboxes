@@ -53,6 +53,11 @@
               { };
         in
         (rocm10.gfx1151 or pkgs.${system}.rocmPackages).rocprofiler-sdk);
+      # The Rust toolchain Gufo pins in rust-toolchain.toml, from the engine's
+      # own rust-overlay input, so the version follows the engine pin.
+      rustToolchain = forAllSystems (system:
+        (pkgs.${system}.extend gufo-engine.inputs.rust-overlay.overlays.default)
+          .rust-bin.fromRustupToolchainFile "${gufo-engine}/rust-toolchain.toml");
       containerUid = 1000;
       containerGid = 1000;
       containerUser = "${toString containerUid}:${toString containerGid}";
@@ -206,6 +211,7 @@
                 inherit engine commonArchiveOwnershipCommands variant;
                 gpuEnv = gpuEnv system;
                 rocprofilerSdk = rocprofilerSdk.${system};
+                rustToolchain = rustToolchain.${system};
               }
             ))
           ];

@@ -2,6 +2,7 @@
   p,
   engine,
   rocprofilerSdk,
+  rustToolchain,
   commonRuntimePkgs,
   ociFilesystemCommands,
   commonArchiveOwnershipCommands,
@@ -134,6 +135,7 @@ let
       p.ninja
       p.gdb
       p.clang-tools
+      rustToolchain
     ]
     ++ p.lib.optionals (xrt != null) [
       xrt
