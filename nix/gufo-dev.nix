@@ -32,21 +32,18 @@ let
 
   # Gufo's CMake build discovers everything below through find_package,
   # find_path or find_program: a host C and C++ compiler with pkg-config, the
-  # interpreter the test presets require, the compiler cache, and the
-  # development outputs of every library it links against. zlib is not a
-  # direct Gufo dependency: CMake's FindPNG searches for it, and a runtime
-  # closure never carries its development output. The runtime image ships
-  # shared objects only, so this set stays in the development image.
+  # compiler cache, and the development outputs of every library it links
+  # against. libuuid is XRT's header dependency. The runtime image ships shared
+  # objects only, so this set stays in the development image.
   hostBuildPackages = [
     p.stdenv.cc
     p.pkg-config
     ccacheBin
     p.icu
-    p.curl
+    p.ffmpeg-headless
+    p.libopus
+    p.libuuid
     p.openssl
-    p.zlib
-    p.libpng
-    p.libjpeg
     p.libwebp
   ];
 
@@ -101,20 +98,14 @@ let
 
   # pkg_check_modules reads only PKG_CONFIG_PATH, because the pkg-config
   # wrapper's built-in search directory belongs to its own store path. Gufo
-  # queries one module directly, libwebp; the rest are the .pc providers for
-  # its other dependencies. curl stays out of this list on purpose: its
-  # libcurl.pc would drag its own Requires chain into every pkg-config probe,
-  # while FindCURL resolves curl through CMAKE_PREFIX_PATH regardless. Because
-  # FindPkgConfig also mirrors that prefix into pkg-config's search path,
-  # configure still prints a few informational "required by 'libcurl', not
-  # found" lines; they are harmless, and CMake's FindCURL succeeds.
+  # queries libwebp directly, the Rust bundle's CMake file queries opus, and the
+  # embedding_gemma2 extension queries the FFmpeg libraries.
   pkgConfigPackages = [
     p.libwebp
+    p.libopus
+    p.ffmpeg-headless
     p.icu
     p.openssl
-    p.zlib
-    p.libpng
-    p.libjpeg
   ];
 
   pkgConfigPath = p.lib.concatMapStringsSep ":" (
@@ -160,6 +151,10 @@ let
         # GUFO_ROCWMMA_ROOT entries, which no build in either repository read.
         "CMAKE_PREFIX_PATH=${cmakePrefixPath}"
         "PKG_CONFIG_PATH=${pkgConfigPath}"
+        # Cargo links its test and tool binaries with -lopus and no -L path.
+        # The compiler wrapper takes that path from a setup hook that never
+        # runs in a running image, so name the directory here.
+        "LIBRARY_PATH=${p.lib.getLib p.libopus}/lib"
         # Compiler-cache policy mirrors Gufo's development shell: CMake
         # attaches ccache as the C/C++ launcher whenever it is on PATH.
         # CCACHE_DIR stays at the user default so a container run can mount
