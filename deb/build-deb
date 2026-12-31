@@ -94,7 +94,11 @@ if [[ -f source/tools/ci/loom_libdrm.py ]]; then
     python3 source/tools/ci/loom_libdrm.py build/loom/s build/loom/archives; } ||
     echo '::warning::could not fetch the libdrm sources with git'
 fi
-cmake --build build --parallel "$jobs" --target gufo
+# Releases that install shell completions write them in a target of their own.
+targets=(gufo)
+build_targets=$(cmake --build build --target help)
+if grep -q '^gufo_completions:' <<< "$build_targets"; then targets+=(gufo_completions); fi
+cmake --build build --parallel "$jobs" --target "${targets[@]}"
 if [[ ${#launchers[@]} -gt 0 ]]; then ccache --show-stats; fi
 DESTDIR="$work/package" cmake --install build --strip
 # Gufo's GPU code ships compressed and without DWARF; revisions with the check
