@@ -2,8 +2,12 @@
   description = "Gufo OCI images for Docker and Podman on AMD RDNA 3.5 APUs (Strix Halo, Strix Point)";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     gufo-engine.url = "github:gufo-org/gufo";
+    # One nixpkgs per image. Resolving the root input independently put a
+    # second ROCm, a second clang and a second glibc next to the closure that
+    # built the shipped binary, so the development image's cmake, ninja,
+    # clang-tools and rocmPackages were not the ones Gufo builds with.
+    nixpkgs.follows = "gufo-engine/nixpkgs";
   };
 
   outputs =
@@ -49,6 +53,11 @@
               { };
         in
         (rocm10.gfx1151 or pkgs.${system}.rocmPackages).rocprofiler-sdk);
+      # The Rust toolchain Gufo pins in rust-toolchain.toml, from the engine's
+      # own rust-overlay input, so the version follows the engine pin.
+      rustToolchain = forAllSystems (system:
+        (pkgs.${system}.extend gufo-engine.inputs.rust-overlay.overlays.default)
+          .rust-bin.fromRustupToolchainFile "${gufo-engine}/rust-toolchain.toml");
       containerUid = 1000;
       containerGid = 1000;
       containerUser = "${toString containerUid}:${toString containerGid}";
@@ -202,6 +211,7 @@
                 inherit engine commonArchiveOwnershipCommands variant;
                 gpuEnv = gpuEnv system;
                 rocprofilerSdk = rocprofilerSdk.${system};
+                rustToolchain = rustToolchain.${system};
               }
             ))
           ];

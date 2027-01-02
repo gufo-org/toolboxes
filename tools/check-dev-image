@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Usage: check-dev-image <image> <gufo-checkout>
+#
+# Builds Gufo inside the gufo-dev image: it configures the cpu-test preset,
+# builds a Rust-backed test and a test of the C++ core, runs both through CTest, and runs
+# the Rust tests of one crate through cargo. The image fails this check when it
+# lacks a compiler, a Gufo dependency's headers, or cargo.
+#
+# CONTAINER_ENGINE selects docker (the default) or podman.
+set -euo pipefail
+image=$1
+checkout=$(realpath "$2")
+engine=${CONTAINER_ENGINE:-docker}
+args=(--rm -v "$checkout:/workspace" -w /workspace)
+if [[ "$engine" == podman ]]; then
+  args+=(--userns=keep-id:uid=1000,gid=1000 --security-opt label=disable)
+else
+  chmod -R a+rwX "$checkout"
+fi
+"$engine" run "${args[@]}" "$image" bash -euxc '
+  cmake --preset cpu-test
+  cmake --build --preset cpu-test --parallel "$(nproc)" \
+    --target png_test text_request_test
+  ctest --preset cpu-test --output-on-failure -R "^(png_test|text_request_test)"
+  cargo test --locked --package gufo-png
+'
